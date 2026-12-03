@@ -35,14 +35,14 @@ logit <- function(p) log(p / (1 - p))
 
 ## Where this chapter fits
 
-The previous chapter (@sec-longitudinal-confounding) explained why treatment-confounder feedback breaks standard regression. This chapter explains how L-TMLE [@vanderLaan2012ltmle; @petersen2014causal] solves the problem conceptually. We focus on the logic of the algorithm, not a full code walkthrough. Readers who want the complete by-hand implementation, with code for every regression, clever covariate, and fluctuation step, can go on to @sec-ltmle-by-hand. For applied analysis of realistic longitudinal interventions, the LMTP chapters that follow are the better starting point.
+@sec-longitudinal-confounding explained why treatment-confounder feedback breaks standard regression. L-TMLE [@vanderLaan2012ltmle; @petersen2014causal] solves that problem by splitting the estimation into a sequence of regressions, and this chapter works through the logic of that sequence, not the code for it. If you want the complete by-hand implementation, with code for every regression, clever covariate, and fluctuation step, you will find it in @sec-ltmle-by-hand. For applied analysis of realistic longitudinal interventions, the LMTP chapters that follow are the better starting point.
 
 
 ## The causal question
 
-We use a simulated two-time-point HIV cohort, modeled on the HAART cohort [@vanderwal2011ipw], to make the mechanics visible. The question: what is the probability of virologic failure if every patient maintained high antiretroviral therapy (ART) adherence at each visit, compared to never having high adherence?
+We work with a simulated two-time-point cohort of people living with HIV, modeled on the book's running example, a cohort of patients starting highly active antiretroviral therapy (HAART) [@vanderwal2011ipw]. Two time points keep the picture clear, and the same logic extends to any number of visits. The question we ask is this: what would the probability of virologic failure be if every patient maintained high antiretroviral therapy (ART) adherence at each visit, compared with the probability if no patient ever had high adherence?
 
-This compares two static regimes, $\bar{a} = (1,1)$ versus $\bar{a} = (0,0)$, with treatment-confounder feedback running through CD4 count. Two time points keep the picture clear, but the same logic extends to any number of visits. @fig-hiv-node-order shows the node ordering. Baseline covariates (including viral load, VL) come first, then visit-1 adherence, then the visit-1 CD4 count that sits between the two treatment decisions, then visit-2 adherence, and finally the outcome. In that order, we write them $W$, $A_1$, $L_1$, $A_2$, and $Y$. With this notation, $E[Y(1,1)]$ is the failure risk if every patient had high adherence at both visits, and $E[Y(0,0)]$ is the risk if no patient had high adherence at either visit.
+That question compares two static regimes, $\bar{a} = (1,1)$ versus $\bar{a} = (0,0)$, with treatment-confounder feedback running through CD4 count between them. The order of the variables matters, because the estimator works backwards along it. @fig-hiv-node-order shows that order. Baseline covariates, including viral load, come first, then visit-1 adherence, then the visit-1 CD4 count that sits between the two treatment decisions, then visit-2 adherence, and finally the outcome. In that order, we write them $W$, $A_1$, $L_1$, $A_2$, and $Y$. With this notation, $E[Y(1,1)]$ is the failure risk if every patient had high adherence at both visits, and $E[Y(0,0)]$ is the risk if no patient had high adherence at either visit.
 
 ```{r}
 #| label: fig-hiv-node-order
@@ -70,6 +70,8 @@ ggdag(dag_hiv, text = FALSE, use_labels = "label", text_size = 2.8) +
 
 ## Simulated data
 
+The simulation below builds both halves of treatment-confounder feedback into the data, so that we know what any estimator has to recover. The two annotated lines are where that loop is created.
+
 ```{r}
 set.seed(2026)
 # n = 5000 makes the structural bias of the naive regression (about +0.025
@@ -92,18 +94,22 @@ dat <- tibble(W, A1, L1, A2, Y)
 cat("Failure rate:", round(mean(Y), 3), "\n")
 ```
 1. A1 causes L1 (coefficient 1.2): prior adherence improves the intermediate biomarker. This is the *first half* of treatment-confounder feedback, since L1 is a consequence of past treatment.
-2. L1 strongly predicts A2 (coefficient 0.8 on L1): a worse biomarker at visit 1 reduces the probability of adhering at visit 2. This closes the loop. L1 is simultaneously a *consequence* of A1 and a *confounder* of A2, which makes a single regression on all time points invalid.
+2. L1 strongly predicts A2 (coefficient 0.8 on L1): a worse biomarker at visit 1 reduces the probability of high adherence at visit 2. This closes the loop. L1 is simultaneously a *consequence* of A1 and a *confounder* of A2, which makes a single regression on all time points invalid.
+
+The printed failure rate is the risk of virologic failure under the adherence patterns patients actually followed. It is not an estimate for either regime being compared, since both are counterfactual for most patients.
 
 
 ## The backwards regression idea
 
-Think of it as solving a maze from the exit. We start at the final outcome and work back toward the first treatment decision, so each step already knows where it needs to end up. L-TMLE puts three ideas together.
+L-TMLE starts at the final outcome and works back toward the first treatment decision. Each regression is therefore fit knowing what the step after it needs as an input. Three pieces make this work.
 
-**Sequential regressions, working backwards** [@bang2005doubly]**.** Start at the final outcome and model $E[Y \mid A_2, L_1, A_1, W]$. This conditions on $L_1$ to deconfound $A_2$. Then move backwards: take the predicted outcomes under $A_2 = 1$ and regress them on $(A_1, W)$ only, leaving $L_1$ out. That integrates $L_1$ out and preserves the mediated effect of $A_1$ through $L_1$.
+The method rests on a sequence of regressions fit in reverse time order [@bang2005doubly]. The first models the outcome given everything that precedes it, $E[Y \mid A_2, L_1, A_1, W]$, and it conditions on $L_1$ to deconfound $A_2$. The next takes the predicted outcomes under $A_2 = 1$ and regresses them on $(A_1, W)$ only, leaving $L_1$ out. Dropping $L_1$ integrates it out instead of holding it fixed, which is what preserves the mediated effect of $A_1$ through $L_1$.
 
-**Treatment mechanism models.** Estimate the probability of receiving treatment at each visit conditional on history: $\hat{g}_1(W)$ and $\hat{g}_2(A_1, L_1, W)$.
+Those regressions need a companion model for how treatment was assigned. We estimate the probability of receiving treatment at each visit conditional on history, $\hat{g}_1(W)$ and $\hat{g}_2(A_1, L_1, W)$.
 
-**Targeting steps.** Use the treatment mechanism to build clever covariates: covariates made from the estimated treatment probabilities that reweight each regression toward the causal target. The targeting step uses them to correct each sequential regression for remaining bias. The final estimate is consistent if all the outcome regressions are correct, if all the treatment models are correct, or if the treatment models are correct up to some visit and the outcome regressions are correct for every visit after it. The stronger property, consistency when either model is correct at each visit separately, is sequential double robustness; it needs a sequentially doubly robust estimator such as `lmtp_sdr` [@diaz2021lmtp].
+The treatment mechanism then feeds the targeting steps. From the estimated treatment probabilities we build clever covariates, covariates that reweight each regression toward the causal target. The targeting step uses them to correct each sequential regression for remaining bias.
+
+Targeting at every step is what makes the estimate tolerant of some wrong nuisance models. It is consistent if all the outcome regressions are correct, if all the treatment models are correct, or if the treatment models are correct up to some visit and the outcome regressions are correct for every visit after it. Standard L-TMLE does not go further than that. An estimator that stays consistent when, at each visit separately, either the outcome regression or the treatment model is correct has a stronger property, sequential double robustness, and that property belongs to sequentially doubly robust estimators such as `lmtp_sdr` [@diaz2021lmtp].
 
 @fig-backwards-regression shows the two-step logic. The same variable $L_1$ is handled differently at each step: included in the visit-2 regression, where it confounds $A_2$, and dropped from the visit-1 regression, where it carries part of the effect of $A_1$. A single standard regression cannot do both.
 
@@ -123,18 +129,20 @@ flowchart TD
 
 ## How the recipe works in plain language
 
-**Step 1.** At each visit, model how likely each patient was to actually adhere. Patients with a lower CD4 count at visit 1 are less likely to adhere at visit 2; patients who already missed doses are less likely to catch up.
+In the order you would run it, the procedure answers one question at a time.
 
-**Step 2.** Starting at visit 2, predict each patient's failure risk as if they had high adherence. Adjust with the treatment model so the prediction is calibrated for the causal estimand rather than for prediction accuracy alone. This is the targeting step.
+How likely was each patient to adhere at each visit, given everything observed up to that point? We model that probability at each visit. Patients with a lower CD4 count at visit 1 are less likely to adhere at visit 2, and patients who already missed doses are less likely to catch up. The targeting steps use these fitted probabilities, which is why they come before any outcome model.
 
-**Step 3.** Take the adjusted visit-2 predictions and use them as the "outcome" for visit 1. Predict under high adherence at visit 1, and target again. The visit-1 model does not condition on CD4, because CD4 is itself a consequence of visit-1 adherence.
+At visit 2 the question is what each patient's failure risk would have been under high adherence. We predict that risk, then adjust the prediction with the treatment model so that it is calibrated for the causal estimand rather than for prediction accuracy alone. This adjustment is the targeting step. It leaves a risk for each patient with visit-2 adherence set to the regime's value and the visit-1 CD4 count adjusted for.
 
-**Step 4.** Average the final targeted predictions across all patients. This is the L-TMLE estimate of $E[Y(1,1)]$.
+Those adjusted visit-2 predictions become the "outcome" for visit 1, where we ask the same question one step earlier. We predict under high adherence at visit 1 and target again. The visit-1 model does not condition on CD4, because CD4 is itself a consequence of visit-1 adherence, and conditioning on it would remove the part of the effect that runs through it.
+
+Averaging the final targeted predictions across all patients gives the L-TMLE estimate of $E[Y(1,1)]$. The same backwards pass with the regime set to $(0,0)$ gives $E[Y(0,0)]$, and the difference is the risk difference the question asks for.
 
 
 ## Why the naive regression is biased
 
-A quick demonstration shows why the backwards structure matters.
+Does the ordering do any real work? Because the data-generating process is known, the true $E[Y(1,1)]$ can be computed by Monte Carlo and held against a single regression on all time points.
 
 ```{r}
 # Oracle truth
@@ -151,23 +159,23 @@ cat("True E[Y(1,1)]:", round(true_EY_11, 4), "\n")
 cat("Naive (conditions on L1):", round(naive_pred, 4), "\n")
 ```
 
-The naive estimate is biased because conditioning on $L_1$ blocks part of the causal pathway. In this sample the naive regression overshoots the truth by `r round(naive_pred - true_EY_11, 3)`. The gap is structural, not sampling noise: the naive regression estimates a different quantity, so a larger sample would not close it.
+The naive estimate is biased because conditioning on $L_1$ blocks part of the causal pathway. In this sample the naive regression exceeds the truth by `r round(naive_pred - true_EY_11, 3)`. The gap is structural, not sampling noise: the naive regression estimates a different quantity, so a larger sample would not close it.
 
 
 ## When static regimes break down
 
-The regimes we have compared so far are static: they assign the same treatment sequence, such as "always adhere," to every patient regardless of what happens along the way. A dynamic regime, by contrast, responds to each patient's accumulated covariate history, for example "start ART once CD4 drops below 350." L-TMLE estimates the effects of dynamic regimes as readily as static ones, and dynamic rules often stay closer to the observed data. Even so, the positivity concern below applies to any regime, static or dynamic, that pushes treatment into rarely observed territory.
+The regimes we have compared so far are static: they assign the same treatment sequence, such as "always adhere," to every patient regardless of what happens along the way. A dynamic regime, by contrast, responds to each patient's accumulated covariate history, for example "start ART once CD4 drops below 350." L-TMLE estimates the effects of dynamic regimes as readily as static ones, and dynamic rules often stay closer to the observed data.
 
-The "always adhere" regime is pedagogically useful, but it carries a practical limitation: no real intervention keeps every patient at high adherence at every visit. When the static regime assigns treatment values that are rare in the observed data, positivity breaks down. Propensity scores approach zero, clever covariates explode, and the estimate becomes unstable.
+The "always adhere" regime is useful for teaching, but it carries a practical limitation: no real intervention keeps every patient at high adherence at every visit. When a regime, static or dynamic, assigns treatment values that are rare in the observed data, positivity breaks down. Estimated propensity scores approach zero, the clever covariates built from them take very large values, and the estimate becomes unstable.
 
 The instability is a property of the estimand, not of L-TMLE. Asking "what if everyone kept high adherence at every visit?" forces us to extrapolate far outside the data for patients who are very unlikely to adhere, which produces high variance and potential bias.
 
-The fix is to define more realistic interventions that stay within the observed data support. The LMTP framework does this [@diaz2021lmtp; @williams2025lmtp]: instead of forcing a specific treatment value, it shifts the treatment process by a feasible amount. @sec-adherence-shift develops this approach.
+The fix is to define more realistic interventions that stay within the observed data support. The LMTP framework does this [@diaz2021lmtp; @williams2025lmtp]: instead of forcing a specific treatment value on everyone, it shifts the treatment process by a feasible amount. @sec-adherence-shift develops this approach.
 
 
 ## Package implementation
 
-The `ltmle` R package automates the full L-TMLE procedure. It accepts a Super Learner library [@vanderLaan2007superlearner] for nuisance estimation. For static regimes, the interface is straightforward:
+The `ltmle` R package automates the full L-TMLE procedure, from the sequential regressions through the treatment models to the targeting steps. It accepts a Super Learner library [@vanderLaan2007superlearner] for nuisance estimation. For a static regime, the call needs only the role of each column, the two regimes to compare, and the learner library, and it estimates the same contrast we have been assembling by hand:
 
 ```{r}
 #| code-fold: true
@@ -188,8 +196,10 @@ result <- ltmle(
 
 summary(result)
 ```
-1. `Lnodes` declares which columns are time-varying confounders sitting *between* treatment nodes in the causal graph. Leave it out and `ltmle` stops with an error, because every column after the first treatment node must be declared as a treatment, confounder, or outcome node. Column order matters too: placing L1 before A1 in the data frame would silently turn it into a baseline covariate and break the sequential logic.
+1. `Lnodes` names the columns that are time-varying confounders sitting *between* treatment nodes in the causal graph. Leave it out and `ltmle` stops with an error, because every column after the first treatment node must be listed as a treatment, confounder, or outcome node. Column order matters too: placing L1 before A1 in the data frame would silently turn it into a baseline covariate and break the sequential logic.
 2. `abar` specifies the joint static intervention at every treatment time point. The names only label the regimes for the reader: `ltmle` takes the first element as the treatment regime and the second as the control, whatever their names. Here `treatment = c(1, 1)` sets $(A_1, A_2) = (1, 1)$; `control = c(0, 0)` sets both to 0. `ltmle` returns $E[Y(1,1)] - E[Y(0,0)]$ with a 95% confidence interval.
+
+The summary prints the estimated failure risk under each regime, then the contrast between them on the difference, relative risk, and odds ratio scales, each with a standard error and a 95% confidence interval. The additive effect is the risk difference the causal question asks for.
 
 For realistic interventions estimated with `lmtp`, see @sec-adherence-shift and @sec-applied-lmtp.
 
@@ -213,7 +223,7 @@ An estimator is sequentially doubly robust if it is consistent when, at each tim
 <details>
 <summary><strong>Q3. When should you use LMTP instead of static L-TMLE?</strong></summary>
 
-When the static regime (e.g., "always adhere") assigns treatment values that are rare in the observed data. LMTP defines feasible shifts that stay within the data support, producing more stable estimates and answering more clinically relevant questions.
+Use LMTP when the static regime, such as "always adhere," assigns treatment values that are rare in the observed data. LMTP defines feasible shifts that stay within the data support, which produces more stable estimates and answers more clinically relevant questions.
 
 </details>
 
@@ -229,4 +239,4 @@ When the static regime (e.g., "always adhere") assigns treatment values that are
 
 ## What comes next
 
-@sec-ltmle-by-hand works the same two-time-point estimator by hand, one regression at a time. It is the most technical chapter in the book and can be skipped on a first pass; @sec-adherence-shift continues the main thread with interventions that shift a distribution rather than fixing a value.
+@sec-ltmle-by-hand adds the arithmetic this chapter leaves out, working the same two-time-point estimator by hand, one regression at a time. It is the most technical chapter in the book and can be skipped on a first pass. @sec-adherence-shift continues the main thread with interventions that shift a distribution rather than fixing a value.
