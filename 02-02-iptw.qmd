@@ -12,16 +12,16 @@ format: html
 - Build stabilized and unstabilized weights, and read a propensity score overlap plot
 - Estimate the average treatment effect by weighting, and name the assumption each step leans on
 - Diagnose extreme weights and say what they imply about positivity
-- Compare IPTW with g-computation and say when each is the safer choice
+- Compare inverse probability of treatment weighting with g-computation and say when each is the safer choice
 :::
 
-Inverse probability of treatment weighting (IPTW) is a core method in modern causal inference [@robins2000msm; @cole2008ipw]. Instead of modeling the outcome directly as in g-computation, IPTW uses a model for **treatment assignment** to create a pseudo-population where treatment is independent of the measured confounders. This chapter covers a single, point treatment; @sec-longitudinal-confounding extends weighting to treatment that changes over time.
+Inverse probability of treatment weighting (IPTW) is a core method in modern causal inference [@robins2000msm; @cole2008ipw]. Instead of modeling the outcome directly as in g-computation, IPTW uses a model for **treatment assignment** to create a pseudo-population where treatment is independent of the measured confounders. Both target the same estimand under the same identifying assumptions, and differ only in which model has to be right. This chapter covers a point treatment, assigned once. @sec-longitudinal-confounding extends weighting to treatment that changes over time.
 
 ---
 
 ## Intuition: Reweighting to mimic a trial
 
-IPTW reweights observational data so that, in the weighted sample, treatment appears as if it were randomized given measured covariates. Patients whose treatment assignment was unlikely for their covariate pattern receive large weights; patients whose assignment was predictable receive small weights. The result is a **pseudo-population** where the measured confounders are balanced across treatment groups, as in a randomized trial, provided the propensity model is correct.
+IPTW reweights observational data so that, in the weighted sample, treatment appears as if it were randomized given measured covariates. Patients whose treatment assignment was unlikely for their covariate pattern receive large weights. Patients whose assignment was predictable receive small weights. The result is a **pseudo-population** where the measured confounders are balanced across treatment groups, as in a randomized trial, provided the propensity model is correct.
 
 :::{.callout-note}
 ## Definition: The propensity score
@@ -32,7 +32,7 @@ $$
 g(W) = P(A = 1 \mid W)
 $$
 
-We write the propensity score $g(W)$ throughout this handbook; some texts write it $e(W)$ for the same quantity.
+We write the propensity score $g(W)$ throughout this handbook. Some texts write it $e(W)$ for the same quantity.
 
 IPTW weights are constructed from the propensity score:
 
@@ -64,7 +64,7 @@ $$
 Here $I(A = 1)$ is an indicator that equals 1 for a treated patient and 0 otherwise, and $I(A = 0)$ does the same for an untreated patient. In plain terms, we recover the average outcome under treatment by upweighting treated individuals who were unlikely to be treated (given their covariates) and downweighting those who were very likely to be treated. The IPTW estimator replaces the expectation with the sample average and replaces the true \( g(W) \) with an estimated one.
 :::
 
-This is a **Horvitz-Thompson type** estimator: it has the same structure as the survey sampling estimator that reweights observations by the inverse of their selection probability. In our setting, "selection" means selection into a treatment group. We upweight patients whose treatment assignment was unlikely given their covariates.
+This is a **Horvitz-Thompson type** estimator: it has the same structure as the survey sampling estimator that reweights observations by the inverse of their selection probability. In our setting, "selection" means selection into a treatment group, so the weight corrects for how likely a patient was to receive the treatment they did receive.
 
 ---
 
@@ -82,11 +82,13 @@ dat <- as_tibble(haart_baseline)
 dat %>% head()
 ```
 
+Each printed row is one patient, with the treatment, the outcome, and the three confounders.
+
 ---
 
 ## Estimating the propensity score
 
-We model the probability of receiving treatment given covariates.
+Every weight comes from one quantity, each patient's probability of receiving treatment given their covariates, so we model that probability first.
 
 In practice you might use logistic regression, Super Learner [@vanderLaan2007superlearner], or another machine-learning method. We start with logistic regression for clarity.
 
@@ -101,14 +103,14 @@ dat <- dat %>%
     ps = predict(ps_mod, type = "response")
   )
 
-dat %>% 
+dat %>%
   summarize(
     min_ps = min(ps),
     max_ps = max(ps)
   )
 ```
 
-We can visualize the propensity score distribution.
+The smallest and largest fitted propensity scores say whether any patient was nearly certain to receive treatment, or nearly certain not to. Whether both treatment groups cover the same range of scores, which is what positivity needs, takes a plot.
 
 ```{r}
 #| label: fig-ps-overlap
@@ -143,7 +145,7 @@ As a rule of thumb, be concerned if propensity scores for either group pile up n
 
 ## Constructing IPTW weights
 
-Unstabilized weights are the basic form of IPTW weights. For each individual, the weight is the inverse of the probability of receiving the treatment they actually received: for the treated ($A = 1$), $w_i = 1 / g(W_i)$; for the untreated ($A = 0$), $w_i = 1 / (1 - g(W_i))$.
+Unstabilized weights are the basic form of IPTW weights. For each individual, the weight is the inverse of the probability of receiving the treatment they actually received. A treated patient ($A = 1$) gets $w_i = 1 / g(W_i)$, and an untreated patient ($A = 0$) gets $w_i = 1 / (1 - g(W_i))$.
 
 These weights create a pseudo-population where treatment is independent of measured confounders, but they can be highly variable when some propensity scores are close to 0 or 1. For example, an untreated patient with a propensity score of 0.95 (very likely to be treated, yet was not) receives a weight of $1 / (1 - 0.95) = 20$, meaning this single person counts as 20 in the pseudo-population.
 
@@ -159,14 +161,11 @@ summary(dat$w_ipw)
 quantile(dat$w_ipw, probs = c(0.01, 0.99))
 ```
 
-Keep an eye on
-
-- Very large weights (suggest near-violations of positivity)
-- Range and extreme quantiles (the 99th percentile should not be orders of magnitude larger than the median)
+The largest weight shows whether any patient's observed treatment was close to impossible given their covariates, which is how a near-violation of positivity appears, and the 99th percentile should not be orders of magnitude larger than the median.
 
 ### Stabilized weights
 
-Stabilized weights multiply the standard IPTW weights by the **marginal probability of treatment** [@hernan2025whatif; @cole2008ipw] (the overall proportion of patients in each patient's own treatment group, ignoring covariates). This rescaling brings the weights closer to 1 on average and reduces their variance without affecting consistency for the marginal causal effect (consistency of an estimator means it approaches the true value as the sample grows, a different idea from the consistency assumption).
+Stabilized weights multiply the standard IPTW weights by the **marginal probability of treatment** [@hernan2025whatif; @cole2008ipw] (the overall proportion of patients in each patient's own treatment group, ignoring covariates). This rescaling brings the weights closer to 1 on average and reduces their variance. It does not affect consistency for the marginal causal effect. Consistency of an estimator means that it approaches the true value as the sample grows, a different idea from the consistency assumption.
 
 For a binary treatment, the stabilized weight for individual $i$ is:
 
@@ -176,11 +175,11 @@ $$
 
 where $P(A = 1)$ is the marginal probability of treatment (estimated as the sample proportion treated) and $P(A = 0) = 1 - P(A = 1)$ is the marginal probability of control. The numerator uses the marginal probability of the treatment *actually received*: $P(A = 1)$ for treated, $P(A = 0)$ for untreated, not a single value for both groups.
 
-Unstabilized weights create a pseudo-population larger than the original sample, while stabilized weights preserve the original sample size in expectation. With a binary treatment, stabilizing multiplies every weight in an arm by the same constant, so the weighted risk in each arm, a weighted regression on treatment alone, and that regression's robust standard errors come out the same either way. Stabilizing helps when the weighted model does not give each treatment level its own parameter, as in a dose-response model for a continuous treatment, where it usually gives narrower confidence intervals.
+Unstabilized weights create a pseudo-population larger than the original sample, while stabilized weights preserve the original sample size in expectation. With a binary treatment, stabilizing multiplies every weight within an arm by the same constant. The weighted risk in each arm, a weighted regression on treatment alone, and that regression's robust standard errors therefore come out the same either way. Stabilizing helps when the weighted model does not give each treatment level its own parameter, as in a dose-response model for a continuous treatment. There it usually gives narrower confidence intervals.
 
 In epidemiologic practice, stabilized weights are often preferred. The choice is not automatic, though:
 
-- When fitting a **marginal structural model (MSM)** [@robins2000msm; @petersen2007msm] (a model for the mean potential outcome under each treatment level, fit as a weighted regression) that also includes baseline covariates, the numerator of the stabilized weight can be the probability of treatment given those covariates, not only the marginal treatment probability; any covariate in the numerator must also be in the model.
+- When fitting a **marginal structural model (MSM)** [@robins2000msm; @petersen2007msm] (a model for the mean potential outcome under each treatment level, fit as a weighted regression) that also includes baseline covariates, the numerator of the stabilized weight can be the probability of treatment given those covariates, not only the marginal treatment probability. Any covariate in the numerator must also be in the model.
 - When the **Hajek estimator** (ratio of weighted sums) is used, stabilization leaves the point estimate **unchanged**: multiplying every weight by the constant marginal treatment probability cancels exactly in the self-normalizing ratio. Stabilization still matters when fitting marginal structural models that do not give each treatment level its own parameter.
 - Unstabilized weights are appropriate when estimating **total counts** of events in the pseudo-population, since stabilization rescales the population size.
 - Always check weight diagnostics (see @sec-iptw-diagnostics) regardless of whether weights are stabilized.
@@ -201,6 +200,8 @@ summary(dat$sw_ipw)
 quantile(dat$sw_ipw, probs = c(0.01, 0.99))
 ```
 
+The summary says whether the stabilized weights center near 1, but not how far the upper tail reaches.
+
 ```{r}
 #| label: fig-iptw-weights
 #| fig-cap: "Distribution of stabilized IPTW weights, on a log scale, for patients who did and did not initiate HAART. Most weights cluster near 1; the right tail holds the patients whose observed treatment was least likely given their covariates."
@@ -213,15 +214,17 @@ ggplot(dat, aes(sw_ipw, fill = factor(ever_haart, labels = c("No HAART", "HAART"
   theme_minimal()
 ```
 
+@fig-iptw-weights shows that tail, and the patients in it are the ones the diagnostics below are meant to catch.
+
 ---
 
 ## Estimating the average treatment effect (ATE) via IPTW
 
-There are several equivalent ways to use the weights.
+There are several equivalent ways to turn the weights into an estimate of the average treatment effect (ATE).
 
 ### Direct weighted mean of outcomes
 
-Estimated risk under treatment
+The weighted mean among the treated estimates the risk under treatment, and the weighted mean among the untreated estimates the risk under control. The difference is the ATE.
 
 ```{r}
 #| interactive: true
@@ -234,9 +237,9 @@ ate_ipw <- risk1_ipw - risk0_ipw
 c(risk1 = risk1_ipw, risk0 = risk0_ipw, ate = ate_ipw)
 ```
 
-**How to interpret these results:** `ate` is the marginal risk difference in the weighted pseudo-population, where reweighting is meant to make the treated and untreated groups comparable on the measured confounders. Under the identification assumptions, it is the change in mortality risk if everyone, rather than no one, had initiated HAART. In this simulated cohort, though, treatment means ever initiating during follow-up, which builds in immortal time bias (@sec-design-time-zero), so treat the number as a demonstration of the method, not an estimate of the effect of HAART. It should land close to the g-computation estimate from @sec-gcomputation. A large gap between the two is a signal to check the propensity model and the weights, not to split the difference.
+The `ate` value printed above is the marginal risk difference in the weighted pseudo-population, where reweighting is meant to make the treated and untreated groups comparable on the measured confounders. Under the identification assumptions, it is the change in mortality risk if everyone, rather than no one, had initiated HAART. In this simulated cohort, though, treatment means ever initiating during follow-up, which builds in immortal time bias (@sec-design-time-zero), so treat the number as a demonstration of the method, not an estimate of the effect of HAART. It should come out close to the g-computation estimate from @sec-gcomputation. A large gap between the two is a signal to check the propensity model and the weights, not to split the difference.
 
-This matches the formula
+In symbols, the estimated risk under treatment is
 
 $$
 \hat E[Y(1)] = \frac{\sum_i SW_i Y_i I(A_i = 1)}{\sum_i SW_i I(A_i = 1)}
@@ -244,11 +247,11 @@ $$
 
 This is the Hajek (self-normalized) estimator, which divides by the sum of weights rather than by $n$. The Horvitz-Thompson estimator uses the unstabilized weights and divides by $n$ instead. The Hajek estimator is preferred in practice because it is more stable and does not require weights to sum to $n$.
 
-The direct weighted mean above gives a point estimate but no standard error. Two approaches to inference are common. The first is a **nonparametric bootstrap**: resample the data with replacement, re-estimate the propensity score and the weighted ATE on each bootstrap sample, and take the 2.5th and 97.5th percentiles as the 95% CI. The second is **robust (sandwich) standard errors**: fit a weighted regression model and use `sandwich::vcovHC()` to obtain variance estimates that account for the weights, although they treat the estimated weights as known, which tends to make them conservative for the ATE. The bootstrap is simple but computationally intensive. Sandwich standard errors are faster and are the usual choice. The weighted regression in the next section shows that second option for a log odds ratio; it gives no standard error for the risk difference above, so use the bootstrap for that.
+The direct weighted mean above gives a point estimate but no standard error, and two approaches to inference are common. A **nonparametric bootstrap** resamples the data with replacement, re-estimates the propensity score and the weighted ATE on each bootstrap sample, and takes the 2.5th and 97.5th percentiles as the 95% CI. **Robust (sandwich) standard errors** instead come from a weighted regression model, with `sandwich::vcovHC()` supplying variance estimates that account for the weights. Those standard errors treat the estimated weights as known, which tends to make them conservative for the ATE. They are also faster than the bootstrap, which is simple but computationally intensive, so they are the usual choice. The weighted regression in the next section shows that option for a log odds ratio. It gives no standard error for the risk difference above, so use the bootstrap for that.
 
 ### Weighted regression model
 
-We can also fit a weighted regression with treatment as the only predictor.
+We can also fit a weighted regression with treatment as the only predictor. The weights have already removed the dependence between treatment and the measured confounders, so the model needs no covariates.
 
 ```{r}
 #| interactive: true
@@ -264,15 +267,13 @@ cov_ipw <- vcovHC(fit_ipw, type = "HC0")
 coeftest(fit_ipw, cov_ipw)
 ```
 
-Interpretation
-
-- The coefficient of `ever_haart` (on the log odds scale) estimates a marginal log-odds ratio in the pseudo-population. Note that this is on the odds ratio scale, not the risk difference scale. To obtain a marginal risk difference or risk ratio, predict from the weighted model at `ever_haart=1` and `ever_haart=0` and average, as in @sec-gcomputation.
+The coefficient of `ever_haart` (on the log odds scale) estimates a marginal log-odds ratio in the pseudo-population. Note that this is on the odds ratio scale, not the risk difference scale. To obtain a marginal risk difference or risk ratio, predict from the weighted model at `ever_haart=1` and `ever_haart=0` and average, as in @sec-gcomputation.
 
 ---
 
 ## Comparing IPTW and g-computation
 
-We can compare the IPTW ATE to the g-computation ATE from @sec-gcomputation.
+We can compare the IPTW ATE to the g-computation ATE from @sec-gcomputation. Both use the same cohort, treatment, outcome, and confounders, and differ only in which model carries the adjustment.
 
 ```{r}
 #| interactive: true
@@ -291,10 +292,7 @@ Under correct models and adequate positivity, these methods converge to similar 
 - If the propensity score model is too simple (e.g., misses a nonlinear confounder-treatment relationship) but the outcome model captures the right functional form, IPTW will be biased while g-computation may be closer.
 - Near-violations of **positivity** affect IPTW more than g-computation, because extreme weights amplify noise, while g-computation extrapolates from the outcome model (which may or may not be reliable in sparse regions).
 
-Comparing the two estimates is itself a useful diagnostic: large discrepancies should prompt you to investigate both models more carefully.
-
-
-G-computation depends on correctly specifying the outcome model $E[Y \mid A, W]$, and IPTW depends on correctly specifying the treatment model $P(A \mid W)$. Neither uses both models at once. This motivates **doubly robust** methods (@sec-doubly-robust-tmle) [@bang2005doubly], which give consistent estimates if *either* model is correctly specified.
+G-computation depends on correctly specifying the outcome model $E[Y \mid A, W]$, and IPTW depends on correctly specifying the treatment model $P(A \mid W)$. Neither uses both models at once, so a disagreement between them tells you that one of the models needs a closer look without telling you which. That limitation motivates **doubly robust** methods (@sec-doubly-robust-tmle) [@bang2005doubly], which give consistent estimates if *either* model is correctly specified.
 
 ---
 
@@ -303,9 +301,11 @@ G-computation depends on correctly specifying the outcome model $E[Y \mid A, W]$
 
 ### Check propensity score overlap
 
-To assess positivity, plot propensity score densities by treatment group and flag regions where one group is missing or sparse. For example, if elderly patients with prior cardiovascular disease are almost never prescribed the newer drug, you will see a gap in the treated distribution at high-risk covariate values. If the treated and untreated distributions do not overlap, the ATE may not be identifiable in that region. Consider restricting inference to the overlap population or, when the gap is in the treated distribution as in this example, reporting the average treatment effect on the treated (ATT) instead, because the ATT needs only that treated patients could have gone untreated.
+To assess positivity, plot propensity score densities by treatment group and flag regions where one group is missing or sparse. For example, if elderly patients with prior cardiovascular disease are almost never prescribed the newer drug, you will see a gap in the treated distribution at high-risk covariate values. If the treated and untreated distributions do not overlap, the ATE may not be identifiable in that region. One response is to restrict inference to the overlap population. Another is to report the average treatment effect on the treated (ATT), which fits when the gap is in the treated distribution, as in this example. The ATT needs only that treated patients could have gone untreated.
 
 ### Check weights
+
+The second diagnostic is the spread of the weights themselves.
 
 ```{r}
 #| interactive: true
@@ -321,7 +321,7 @@ dat %>%
 :::{.callout-warning}
 ## When extreme weights signal trouble
 
-Large extreme weights are a red flag. Watch for these warning signs:
+A few large weights can decide the estimate, so this summary deserves as much attention as the estimate itself. Three patterns are warning signs:
 
 - **Maximum weight > 10 to 20**: a single observation is being counted as 10 to 20 people in the pseudo-population. Your estimate may be driven by one or two individuals.
 - **Mean of stabilized weights far from 1**: stabilized weights should average approximately 1. Deviations suggest a misspecified propensity model or a near-violation of positivity.
@@ -329,12 +329,12 @@ Large extreme weights are a red flag. Watch for these warning signs:
 
 When you see extreme weights, consider: (1) improving your propensity score model, (2) checking for data errors in the extreme-weight observations, and (3) applying weight truncation (see below).
 
-Recall the untreated patient with a propensity score of 0.95, who counts as 20 people in the pseudo-population. If that patient's outcome happens to be unusual, it can shift the entire ATE estimate. When a handful of observations carry weights above 10 or 20, the estimate depends heavily on a few individuals whose observed treatment was unlikely given their covariates.
+Recall the untreated patient with a propensity score of 0.95, whose weight is 20. If that patient's outcome happens to be unusual, the ATE estimate moves with it, because no comparable patient in the weighted sample can offset them.
 :::
 
 ### Consider truncation
 
-You can truncate weights at a chosen percentile, for example the 1st and 99th percentiles.
+You can truncate weights at a chosen percentile, for example the 1st and 99th percentiles, which replaces every weight beyond that point with the value at it.
 
 ```{r}
 #| interactive: true
@@ -355,8 +355,10 @@ ate_trunc   <- risk1_trunc - risk0_trunc
 c(ate_truncated = ate_trunc)
 ```
 
+The distance from the untruncated estimate above shows how much the capped weights were adding.
+
 :::{.callout-warning}
-## The truncation trade-off: Bias vs. variance
+## The truncation trade-off: Bias vs. variance {#sec-truncation-tradeoff}
 
 Truncation (also called "winsorizing") reduces variance at the cost of introducing some bias [@cole2008ipw]. Capping extreme weights amounts to saying: "I am willing to accept a small amount of bias in exchange for a much more stable estimate."
 
@@ -382,7 +384,7 @@ Truncation keeps every patient and only caps their weights, so it estimates the 
 
 ## Watch it fail: poor overlap inflates the variance
 
-The warnings about extreme weights are easier to trust as numbers. Below we hold the true effect fixed and change only how strongly treatment depends on the covariate, then compare the IPTW estimate, the largest weight, and a bootstrap standard error. The true risk difference is known by construction, so we can see how far each estimate strays.
+The warnings about extreme weights are easier to trust as numbers. The simulation below asks what poor overlap costs when the propensity score is correct. It holds the true effect fixed and changes only how strongly treatment depends on the covariate, then compares the IPTW estimate, the largest weight, and a bootstrap standard error. The true risk difference is known by construction, so we can see how far each estimate strays.
 
 ```{r}
 #| code-fold: show
@@ -416,7 +418,7 @@ data.frame(
 )
 ```
 
-Both scenarios use the correct propensity score, so both estimates target the same truth. But the near-violation scenario produces a much larger maximum weight and a substantially wider bootstrap standard error, because the estimate is being carried by a few highly weighted patients. That pattern mostly reflects variance inflation from poor overlap. A single simulated sample cannot separate bias from variance, though, and sampling error is the likely reason the good-overlap estimate misses the truth.
+Both scenarios use the correct propensity score, so both estimates target the same truth. The near-violation scenario nonetheless produces a much larger maximum weight and a substantially wider bootstrap standard error, because the estimate is being carried by a few highly weighted patients. That pattern mostly reflects variance inflation from poor overlap. A single simulated sample cannot separate bias from variance, though, and sampling error is the likely reason the good-overlap estimate misses the truth.
 
 Bias is a separate failure. Poor overlap can cause some bias in finite samples [@petersen2012positivity], but the bias shown next comes from the propensity model. If the propensity score is misspecified badly enough to ignore the confounder, weighting cannot remove confounding it never modeled, and the estimate collapses back toward the crude, confounded answer.
 
@@ -424,6 +426,8 @@ Bias is a separate failure. Poor overlap can cause some bias in finite samples [
 ps_wrong <- rep(mean(A_B), n)             # a propensity model that ignores W entirely
 round(c(misspecified_ps = iptw_ate(A_B, Y_B, ps_wrong), truth = true_ate), 3)
 ```
+
+The printed comparison shows how far that estimate sits from the truth.
 
 The two failure modes call for different responses. Poor overlap is a positivity problem, addressed by truncation, a redefined target population, or a modified treatment policy that stays within the treatment patterns seen in the data (@sec-positivity-overlap). A misspecified propensity model is an estimation problem, addressed by a more flexible model such as Super Learner (@sec-superlearner) [@vanderLaan2007superlearner]. For real-world applications of MSMs to HIV treatment and adherence, see @petersen2006msm.
 
@@ -434,10 +438,10 @@ The two failure modes call for different responses. Poor overlap is a positivity
 :::{.callout-tip}
 ## Chapter takeaways
 
-- IPTW reweights observational data to mimic a randomized trial using propensity scores; **stabilized weights** are often preferred for variance reduction, but the choice depends on the estimator and estimand
-- IPTW depends on a correctly specified treatment model; never skip overlap and weight diagnostics
-- Sensitive to positivity violations; extreme weights can dominate estimates
-- Does not use outcome-model information, motivating **doubly robust** methods (@sec-doubly-robust-tmle)
+- IPTW reweights observational data to mimic a randomized trial using propensity scores. **Stabilized weights** are often preferred for variance reduction, but the choice depends on the estimator and estimand
+- IPTW depends on a correctly specified treatment model. Never skip overlap and weight diagnostics
+- IPTW is sensitive to positivity violations, because extreme weights can dominate estimates
+- IPTW does not use outcome-model information, which motivates the **doubly robust** methods of @sec-doubly-robust-tmle
 :::
 
 ---
@@ -447,21 +451,21 @@ The two failure modes call for different responses. Poor overlap is a positivity
 <details>
 <summary><strong>Q1. Why does IPTW depend on correct specification of the treatment model rather than the outcome model?</strong></summary>
 
-IPTW estimates causal effects by reweighting observations using the inverse of the propensity score $g(W) = P(A = 1 \mid W)$. The weights are constructed entirely from the treatment model; the outcome model is never used. If the propensity score model is misspecified, the weights will not correctly balance confounders across treatment groups, and the pseudo-population will still be confounded. By contrast, g-computation relies on the outcome model and never uses the treatment model. This distinction is why doubly robust methods, which use both models, are attractive.
+IPTW estimates causal effects by reweighting observations using the inverse of the propensity score $g(W) = P(A = 1 \mid W)$. The weights are constructed entirely from the treatment model, and the outcome model is never used. If the propensity score model is misspecified, the weights will not correctly balance confounders across treatment groups, and the pseudo-population will still be confounded. By contrast, g-computation relies on the outcome model and never uses the treatment model. This distinction is why doubly robust methods, which use both models, are attractive.
 
 </details>
 
 <details>
 <summary><strong>Q2. A colleague reports IPTW results without checking propensity score overlap or weight diagnostics. What could go wrong?</strong></summary>
 
-Without diagnostics, several problems can go undetected. Near-violations of positivity (propensity scores close to 0 or 1) produce extreme weights, meaning a few individuals can dominate the entire estimate. The ATE may be driven by a handful of observations rather than the full sample. Standard errors may be artificially narrow or wide, and the estimate can be highly sensitive to small perturbations in the data. If the mean of stabilized weights deviates substantially from 1, that may signal a misspecified propensity model or a positivity problem. Reporting IPTW results without overlap plots and weight summaries makes it impossible for reviewers to assess the credibility of the analysis.
+Without diagnostics, several problems can go undetected. Near-violations of positivity (propensity scores close to 0 or 1) produce extreme weights, which means a few individuals can dominate the entire estimate. The ATE may then be driven by a handful of observations rather than the full sample. Standard errors may be artificially narrow or wide, and the estimate can be highly sensitive to small perturbations in the data. If the mean of stabilized weights deviates substantially from 1, that may signal a misspecified propensity model or a positivity problem. Reporting IPTW results without overlap plots and weight summaries makes it impossible for reviewers to assess the credibility of the analysis.
 
 </details>
 
 <details>
 <summary><strong>Q3. What is the difference between stabilized and unstabilized weights, and why do we prefer stabilized weights?</strong></summary>
 
-Unstabilized weights are $1 / g(W)$ for the treated and $1 / (1 - g(W))$ for the untreated. Stabilized weights multiply these by the marginal probability of treatment: $P(A) / g(W)$ for the treated and $(1 - P(A)) / (1 - g(W))$ for the untreated. This rescaling brings the weights closer to 1 on average and preserves the original sample size in expectation. With a binary treatment they leave the self-normalized Hajek estimate, a weighted regression on treatment alone, and its robust standard errors unchanged; in weighted models that do not give each treatment level its own parameter, they usually give narrower confidence intervals without introducing bias for the marginal causal effect. Either way they are a sensible default.
+Unstabilized weights are $1 / g(W)$ for the treated and $1 / (1 - g(W))$ for the untreated. Stabilized weights multiply these by the marginal probability of treatment: $P(A) / g(W)$ for the treated and $(1 - P(A)) / (1 - g(W))$ for the untreated. This rescaling brings the weights closer to 1 on average and preserves the original sample size in expectation. With a binary treatment they leave the self-normalized Hajek estimate, a weighted regression on treatment alone, and its robust standard errors unchanged. In weighted models that do not give each treatment level its own parameter, they usually give narrower confidence intervals without introducing bias for the marginal causal effect. Either way they are a sensible default.
 
 </details>
 
@@ -469,5 +473,5 @@ Unstabilized weights are $1 / g(W)$ for the treated and $1 / (1 - g(W))$ for the
 
 ## What comes next
 
-G-computation depends on the outcome model; IPTW depends on the treatment model. The next chapter (@sec-doubly-robust-tmle) introduces doubly robust estimators (AIPW and TMLE), which combine both models and remain consistent if either one is correctly specified.
+G-computation depends on the outcome model, and IPTW depends on the treatment model. @sec-doubly-robust-tmle adds estimators that use both at once: augmented inverse probability weighting (AIPW) and targeted maximum likelihood estimation (TMLE). Both are doubly robust, so the estimate stays consistent if either model is correctly specified.
 
