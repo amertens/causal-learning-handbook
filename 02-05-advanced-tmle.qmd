@@ -7,22 +7,22 @@
 
 After completing this chapter, you will be able to:
 
-1. Explain why standard targeted maximum likelihood estimation (TMLE) can break down when nuisance models are fit with aggressive machine learning, and how cross-validation fixes this
+1. Explain why standard targeted maximum likelihood estimation (TMLE) can break down when nuisance models are fit with aggressive machine learning, and how cross-fitting the nuisance estimates restores valid inference
 2. Describe the non-technical intuition behind cross-validated TMLE (CV-TMLE), collaborative TMLE (C-TMLE), and adaptive TMLE (A-TMLE)
 3. Identify practical scenarios where each variant is preferred over standard TMLE
 4. Implement CV-TMLE and C-TMLE in R using available packages
-5. Distinguish CV-TMLE from double/debiased machine learning (DML) and articulate why the substitution property matters
+5. Distinguish CV-TMLE from double machine learning and articulate why the substitution property matters
 :::
 
-@sec-doubly-robust-tmle introduced TMLE as a doubly robust, semiparametrically efficient estimator that combines flexible outcome modeling with a targeting step. Standard TMLE works well in many applications. But three practical problems can arise, and a different TMLE variant handles each one:
+@sec-doubly-robust-tmle introduced TMLE as a doubly robust, semiparametrically efficient estimator that combines flexible outcome modeling with a targeting step. Standard TMLE works well in many applications. Three practical problems can arise all the same, and a different TMLE variant handles each one:
 
 | Problem | Variant | Core idea |
 |:--------|:--------|:----------|
-| Aggressive ML violates regularity conditions | **CV-TMLE** | Use sample splitting so the targeting step sees "fresh" data |
+| Aggressive ML violates regularity conditions | **CV-TMLE** | Fit the nuisance models on held-out folds, so the targeting step uses predictions from fits that excluded those observations |
 | Propensity score overfitting inflates variance | **C-TMLE** | Let the outcome model guide how much to adjust the propensity score |
-| External data could boost precision but may be biased | **A-TMLE** | Data-adaptively borrow from real-world data while guaranteeing no harm |
+| External data could improve precision but may be biased | **A-TMLE** | Data-adaptively borrow from real-world data while guaranteeing no harm |
 
-This chapter explains the non-technical intuition for each, when and why to use it, and how to implement it.
+All three keep the targeting step of standard TMLE and change what happens around it: where the nuisance models are fit, how the propensity score is chosen, and which data sources enter the estimate.
 
 ```{r}
 #| label: setup-advanced-tmle
@@ -43,10 +43,10 @@ knitr::opts_chunk$set(
 Recall the standard TMLE recipe from @sec-doubly-robust-tmle:
 
 1. **Initial estimation**: Fit an outcome model $\hat{Q}(A, W)$ and a propensity score $\hat{g}(W)$, typically using Super Learner.
-2. **Targeting step**: Update $\hat{Q}$ along a least-favorable parametric submodel, using $\hat{g}$ to build the clever covariate. The submodel is the one-parameter logistic fluctuation from @sec-doubly-robust-tmle. It is called least favorable because its score is the efficient influence function, which makes it the hardest one-dimensional direction in which to estimate the target parameter. Moving $\hat{Q}$ along it removes the plug-in bias.
+2. **Targeting step**: Update $\hat{Q}$ along a least-favorable parametric submodel, using $\hat{g}$ to build the clever covariate. The submodel is the one-parameter logistic fluctuation from @sec-doubly-robust-tmle. It is called least favorable because its score is the efficient influence function, which makes it the one-dimensional direction in which the target parameter is most difficult to estimate. Moving $\hat{Q}$ along it removes the plug-in bias.
 3. **Plug in**: Compute the causal effect estimate from the updated $\hat{Q}^*$.
 
-The asymptotic guarantees of TMLE (consistency, efficiency, valid confidence intervals) depend on regularity conditions for the nuisance estimators $\hat{Q}$ and $\hat{g}$. The most important is the **Donsker condition**, which roughly requires that the nuisance estimators not overfit the data too aggressively. Formally, it asks that the nuisance estimators stay within a class of functions of bounded complexity (a Donsker class), so that the empirical process terms in the TMLE expansion vanish; see the [Glossary](glossary.qmd) entry and @vanderLaan2011targeted for the precise statement.
+The asymptotic guarantees of TMLE (consistency, efficiency, valid confidence intervals) depend on regularity conditions for the nuisance estimators $\hat{Q}$ and $\hat{g}$. The most important is the **Donsker condition**, which roughly requires that the nuisance estimators not overfit the data too aggressively. Formally, it asks that the nuisance estimators stay within a class of functions of bounded complexity (a Donsker class), so that the empirical process terms in the TMLE expansion vanish. The [Glossary](glossary.qmd) entry and @vanderLaan2011targeted give the precise statement.
 
 ::: {.callout-important}
 ## When standard TMLE can fail
@@ -60,16 +60,18 @@ Standard TMLE's theoretical guarantees assume the nuisance estimators fall in a 
 When the Donsker condition fails, the influence-curve-based variance estimator may be anti-conservative, confidence intervals can have below-nominal coverage, and the estimator may not be asymptotically linear.
 :::
 
-Each of the three variants handles a different facet of this problem.
+The three variants part company here. CV-TMLE removes the Donsker condition. C-TMLE leaves that condition in place and instead limits the variance that an overfit propensity score adds. A-TMLE moves to a different question, which is whether a second data source can be used at all.
 
 
 ## CV-TMLE: Cross-validated TMLE {#sec-cv-tmle}
 
 ### The intuition
 
-CV-TMLE [@zheng2011crossvalidated; @zheng2010cvtmle] solves the Donsker problem through **sample splitting**. If you fit your nuisance models on one part of the data and evaluate the targeting step on a held-out part, the nuisance estimator is a fixed function when applied to the validation data, and fixed functions are trivially Donsker. This is the same insight that powers cross-validation and, more recently, double/debiased machine learning (DML) [@chernozhukov2018dml].
+CV-TMLE [@zheng2011crossvalidated; @zheng2010cvtmle] removes the Donsker condition by **cross-fitting** the nuisance estimates. Fit the nuisance models on one part of the data and run the targeting step on a part held out from that fit. On the held-out part the nuisance estimator is a fixed function, and fixed functions are trivially Donsker, so the empirical process term that the condition was there to control is no longer a problem.
 
-The usual implementation fits the nuisance models by V-fold cross-validation, a scheme called cross-fitting [@zheng2010cvtmle; @levy2018easy]:
+Cross-fitting is worth separating from cross-validation, which @sec-superlearner uses to choose among candidate learners by their held-out loss. Cross-validation is a way of picking a learner. Cross-fitting is a way of giving an estimator nuisance predictions from fits that excluded the observations those predictions are then used for. The two solve different problems, and CV-TMLE is about the second. Double/debiased machine learning (DML) [@chernozhukov2018dml] uses the same device.
+
+How do you get a held-out prediction for every observation, rather than for one validation set only? The usual implementation rotates the split across V folds [@zheng2010cvtmle; @levy2018easy]:
 
 1. Split the data into V folds.
 2. For each fold $v$, fit $\hat{Q}^{(-v)}$ and $\hat{g}^{(-v)}$ on the *training* data (all folds except $v$).
@@ -78,11 +80,13 @@ The usual implementation fits the nuisance models by V-fold cross-validation, a 
 5. Run the TMLE targeting step on the full (stacked) dataset using the cross-validated predictions.
 6. Compute the estimate and influence-curve-based inference.
 
-Because the nuisance models are fit on training data and the targeting happens on validation data, CV-TMLE removes the Donsker requirement entirely [@zivich2021crossfit]. You can use much more flexible machine learning (deep Super Learners, boosted trees, neural networks) without the overfitting itself invalidating your inference. One caveat: cross-fitting removes the complexity (Donsker) condition, but it does not remove the nuisance rate condition or the requirement that the nuisance estimators be consistent. The product of the outcome-model and treatment-model L2 convergence rates (how fast their prediction errors shrink) must still be faster than $n^{-1/2}$ (roughly $n^{-1/4}$ each), so arbitrarily flexible does not mean arbitrarily slow to converge. The price is a modest increase in computational cost, since you fit V models instead of one.
+Because every observation's nuisance predictions come from a fit that excluded it, CV-TMLE removes the Donsker requirement entirely [@zivich2021crossfit]. You can then use much more flexible machine learning (deep Super Learners, boosted trees, neural networks) without the flexibility of the fit invalidating your inference.
+
+What CV-TMLE buys is valid inference when flexible learners estimate the nuisance functions, because the confidence interval no longer needs the Donsker condition to reach its nominal coverage. It does not make a misspecified nuisance model correct, and it does not correct bias in the point estimate. Two requirements also survive cross-fitting. The nuisance estimators still have to be consistent. Their convergence rates still matter as well: the rates at which the outcome-model and treatment-model prediction errors shrink must multiply to something faster than $n^{-1/2}$, which means roughly $n^{-1/4}$ for each, so arbitrarily flexible does not mean arbitrarily slow to converge. The price of cross-fitting is computational, since you fit V nuisance models instead of one.
 
 ### CV-TMLE vs. double machine learning
 
-Double/debiased machine learning (DML) [@chernozhukov2018dml] is a closely related recipe, and economists and computer scientists know it under that name. It fits the nuisance models on one part of the data, then solves an augmented inverse probability weighting (AIPW) estimating equation on the held-out part. It is the closest relative of CV-TMLE, so the two are compared here. Both use sample splitting, and both achieve semiparametric efficiency [@vanderlaan2019cvtmledml]. The difference lies in the estimator type:
+DML [@chernozhukov2018dml] is the closest relative of CV-TMLE, and economists and computer scientists know the approach under that name. It also fits the nuisance models on one part of the data, and it then solves an augmented inverse probability weighting (AIPW) estimating equation on the part held out. Both estimators cross-fit, and both achieve semiparametric efficiency [@vanderlaan2019cvtmledml]. What differs is how each one turns the nuisance fits into an estimate:
 
 | Property | CV-TMLE | DML |
 |:---------|:--------|:----|
@@ -95,15 +99,19 @@ In practice, the substitution property of CV-TMLE matters when the outcome is ra
 
 ### When to use CV-TMLE
 
+CV-TMLE asks nothing extra of the data and costs more computing time than standard TMLE, so the question is when that cost is worth paying:
+
 - **A safe default**: Asymptotically, CV-TMLE is never worse than standard TMLE, and it is strictly better when the nuisance models rely on aggressive machine learning.
 - **Large Super Learner libraries**: If your library includes dozens of candidates or highly adaptive algorithms (boosted trees, deep learners), CV-TMLE is the safer choice.
 - **High-dimensional covariates**: When the number of potential confounders is large relative to sample size.
 
 ### Implementation in R
 
-The `tmle3` package in the `tlverse` ecosystem implements CV-TMLE natively. The older `tmle` package uses cross-validated initial outcome predictions by default (`cvQinit = TRUE`) but does not cross-fit the propensity score, so a full CV-TMLE means cross-validating both initial fits yourself, as we do below.
+The `tmle3` package in the `tlverse` ecosystem implements CV-TMLE natively. The older `tmle` package uses cross-validated initial outcome predictions by default (`cvQinit = TRUE`), but it does not cross-fit the propensity score. A full CV-TMLE therefore means cross-validating both initial fits yourself, which is what we do below.
 
-We use the shared highly active antiretroviral therapy (HAART) cohort throughout, loaded with its canonical variable names (`ever_haart` = treatment, `died` = outcome, `cd4_sqrt_baseline` = baseline CD4) so the same data object can be reused across chapters. Because treatment here means ever initiating HAART during follow-up, this one-row-per-patient snapshot builds in immortal time bias that favors HAART, and patients who drop out are counted as survivors (@sec-design-time-zero), so treat the estimates below as demonstrations of the methods, not as estimates of the effect of HAART.
+We use the shared highly active antiretroviral therapy (HAART) cohort throughout, loaded with its canonical variable names (`ever_haart` = treatment, `died` = outcome, `cd4_sqrt_baseline` = baseline CD4) so the same data object can be reused across chapters. Treatment here means ever initiating HAART during follow-up, so this one-row-per-patient snapshot builds in immortal time bias that favors HAART. Patients who drop out are counted as survivors (@sec-design-time-zero). Read the estimates below as demonstrations of the methods, not as estimates of the effect of HAART.
+
+The first fit is standard TMLE, with neither nuisance model cross-fit. It is the benchmark for the cross-validated and collaborative versions below.
 
 ```{r}
 #| label: adv-tmle-setup
@@ -140,7 +148,7 @@ cat(sprintf("Standard TMLE ATE: %.4f (95%% CI: %.4f, %.4f)\n",
 
 #### Doubly robust cross-check: TMLE vs. AIPW
 
-TMLE and AIPW (augmented inverse-probability weighting) are both doubly robust and asymptotically equivalent: built from the same nuisance models, they should give nearly identical point estimates. We refit the nuisance models with the same library and compute the AIPW estimator from them by hand, which makes the equivalence transparent.
+Before changing how the nuisance models are fit, it is worth asking whether a different doubly robust estimator built from the same fits gives the same answer. TMLE and AIPW are asymptotically equivalent, so when they are built from the same nuisance models they should give nearly identical point estimates. We refit the nuisance models with the same library and compute the AIPW estimator from them by hand, so that the equivalence is visible in the code rather than taken on trust.
 
 ```{r}
 #| label: adv-tmle-aipw
@@ -173,9 +181,11 @@ cat(sprintf("AIPW ATE:          %.4f (95%% CI: %.4f, %.4f)\n",
             ate_aipw, ate_aipw - 1.96 * se_aipw, ate_aipw + 1.96 * se_aipw))
 ```
 
-The two estimates agree to the third decimal place, as expected for two doubly robust estimators fit with the same nuisance library. What separates them is how they are built. TMLE is a *substitution* estimator, so its estimate always respects the natural bounds of the parameter (a risk difference implied by probabilities in $[0, 1]$). The AIPW estimating-equation form carries no such guarantee and can stray out of range when the outcome is rare or weights are extreme. The AIPW estimator here is computed without cross-fitting; fitting the same nuisance models on training folds and evaluating this estimating equation on held-out folds gives the double machine learning (DML) estimator discussed above.
+The two estimates agree to the third decimal place, as expected for two doubly robust estimators fit with the same nuisance library. What separates them is how they are built. TMLE is a *substitution* estimator, so its estimate always respects the natural bounds of the parameter (a risk difference implied by probabilities in $[0, 1]$). The AIPW estimating-equation form carries no such guarantee and can stray out of range when the outcome is rare or weights are extreme. The AIPW estimator here is computed without cross-fitting. Fitting the same nuisance models on training folds and evaluating this estimating equation on the held-out folds would give the DML estimator described above.
 
 #### Cross-validated targeting: standard TMLE vs. CV-TMLE
+
+Does cross-fitting move the estimate, the interval, or both on this cohort? The chunk below answers that by building CV-TMLE by hand. It splits the cohort into folds, fits the outcome model and the propensity score on all folds but one, predicts into the fold left out, and then runs a single targeting step on the stacked held-out predictions.
 
 ```{r}
 #| label: cv-tmle-manual
@@ -247,7 +257,7 @@ cat(sprintf("CV-TMLE (manual, %d-fold) ATE: %.4f (95%% CI: %.4f, %.4f)\n",
 1. For each observation, select the predicted outcome at the *observed* treatment, $\hat{Q}(A_i, W_i)$, then map to logit scale. Using the observed-treatment prediction as the offset means the fluctuation starts from the correct conditional mean for each individual, rather than from either counterfactual arm.
 2. `H1` and `H0` enter as *separate covariates* in one logistic regression, but `H1 = 0` for controls and `H0 = 0` for treated, so each coefficient targets exactly one arm. Running one joint model is algebraically equivalent to two sequential targeting steps but converges in a single pass and shares residual degrees of freedom.
 
-Putting the three estimators side by side shows how little the point estimate moves on this well-behaved cohort (@tbl-adv-tmle-compare and @fig-adv-tmle-forest). What CV-TMLE adds is *trustworthy inference* when the nuisance models are fit with aggressive machine learning:
+@tbl-adv-tmle-compare and @fig-adv-tmle-forest put the three estimates side by side. They answer one narrow question: with the same cohort and the same nuisance library, how far apart do standard TMLE, AIPW, and CV-TMLE land?
 
 ```{r}
 #| label: tbl-adv-tmle-compare
@@ -286,18 +296,20 @@ ggplot(forest_df, aes(ate, Estimator)) +
   theme_minimal()
 ```
 
-In the `tlverse` ecosystem, `tmle3` handles CV-TMLE automatically. For the `tmle` package, you can approximate CV-TMLE by passing pre-computed cross-validated predictions. The manual implementation above shows the core logic: fit on training folds, predict on validation folds, target on the stacked predictions.
+The three point estimates and their intervals differ very little, and that is what the comparison establishes: on a cohort with moderate propensity scores and a small nuisance library, the choice among these three doubly robust estimators is not what determines the answer. The case for CV-TMLE is therefore not a different estimate here. It is that the interval CV-TMLE reports remains valid when the library is large and adaptive enough to put the Donsker condition in doubt.
+
+You would not normally write that loop yourself, since `tmle3` does the cross-fitting for you. It is here so that its three steps stay visible: fit on training folds, predict into the held-out fold, and target once on the stacked predictions.
 
 
 ## C-TMLE: Collaborative TMLE {#sec-c-tmle}
 
 ### The intuition
 
-Standard TMLE fits the propensity score $\hat{g}(W)$ independently of the outcome model $\hat{Q}(A, W)$. This makes sense from a pure prediction standpoint: the propensity score should predict treatment assignment as well as possible. But if the goal is *estimating the causal effect*, an overly flexible propensity score can be counterproductive.
+Standard TMLE fits the propensity score $\hat{g}(W)$ independently of the outcome model $\hat{Q}(A, W)$. From a pure prediction standpoint that is the right thing to do, since the propensity score should predict treatment assignment as well as it can. For estimating a causal effect, though, a more flexible propensity score is not automatically a better one.
 
-The propensity score enters TMLE only through the clever covariate $H = A/g(W) - (1-A)/(1-g(W))$. When $g(W)$ falls very close to 0 or 1 for some patients (near-positivity violations), the clever covariate explodes and the targeting step becomes unstable, even if the propensity score fits the data beautifully.
+The propensity score enters TMLE only through the clever covariate $H = A/g(W) - (1-A)/(1-g(W))$. When $g(W)$ falls very close to 0 or 1 for some patients (near-positivity violations), the clever covariate becomes very large for those patients and the targeting step becomes unstable, even when the propensity score predicts treatment well.
 
-C-TMLE [@vanderlaan2010ctmle] takes a different tack. Instead of fitting $g$ to predict treatment well, it builds a sequence of increasingly complex propensity score models and selects the one that produces the best *outcome model fit* for the target parameter. The propensity score *collaborates* with the outcome model, hence the name.
+So the complexity of the propensity score involves a trade. A richer model can remove more confounding bias, and it can also inflate the variance of the estimate through near-zero denominators in the clever covariate. C-TMLE [@vanderlaan2010ctmle] makes that trade deliberately. Instead of fitting $g$ to predict treatment well, it builds a sequence of increasingly complex propensity score models and selects the one that produces the best *outcome model fit* for the target parameter. The propensity score *collaborates* with the outcome model, hence the name.
 
 ::: {.callout-important}
 ## The collaboration principle
@@ -314,20 +326,22 @@ The selected propensity score is the one that, when plugged into the targeting s
 
 ### When to use C-TMLE
 
+C-TMLE earns its extra computing time when the propensity score is itself the source of the instability:
+
 - **Near-positivity violations**: When some patients have propensity scores very close to 0 or 1, standard TMLE can be unstable. C-TMLE automatically avoids overfitting the propensity score in ways that amplify these near-violations.
 - **High-dimensional propensity score models**: When you have hundreds or thousands of potential confounders (e.g., claims databases), C-TMLE can perform variable selection in the propensity score guided by the target estimand.
 - **Practical positivity problems**: Even without structural violations, small samples or rare treatment patterns can cause practical instability that C-TMLE mitigates.
 
 ### Scalable C-TMLE
 
-The original greedy C-TMLE algorithm considers adding one variable at a time and runs the targeting step at each step. With $p$ covariates, this is $O(p^2)$ (the number of targeting steps grows with the square of the number of covariates), which is prohibitive for high-dimensional data. Scalable C-TMLE [@ju2017scalable] uses **pre-ordering strategies** to reduce complexity to $O(p)$:
+The original greedy C-TMLE algorithm considers adding one variable at a time and runs the targeting step at each step. With $p$ covariates, this is $O(p^2)$ (the number of targeting steps grows with the square of the number of covariates), which is too slow to run on high-dimensional data. Scalable C-TMLE [@ju2017scalable] fixes the order in which covariates are considered before the search begins, using one of two **pre-ordering strategies**, which brings the complexity down to $O(p)$:
 
-- **LASSO-C-TMLE**: Order covariates by the regularization path of a LASSO (penalized, variable-selecting) regression for the propensity score. Evaluate the targeting step at each point along the path.
+- **LASSO-C-TMLE**: Order covariates by the regularization path of a LASSO (least absolute shrinkage and selection operator) regression for the propensity score, which penalizes coefficients and so selects variables. Evaluate the targeting step at each point along the path.
 - **Univariate pre-ordering**: Rank covariates by the loss of the targeted outcome model when each covariate alone enters the propensity score, then add them in that order.
 
 ### Implementation in R
 
-The `ctmle` R package implements both discrete (greedy) and LASSO-based C-TMLE.
+The `ctmle` R package implements both discrete (greedy) and LASSO-based C-TMLE. The code below runs the LASSO version on the HAART cohort, which shows how far C-TMLE moves from standard TMLE when positivity is not a problem.
 
 ```{r}
 #| label: ctmle-example
@@ -378,7 +392,7 @@ cat("it selects a simpler propensity score to stabilize estimation.\n")
 ```
 1. `ctmleGlmnet` expects the initial outcome model as a **two-column matrix** `cbind(Q(0, W), Q(1, W))`: predictions under $A=0$ in the first column and under $A=1$ in the second. The columns are read by *position*, not by name, so column order is what matters (any names are ignored). Internally the function reconstructs the observed-treatment prediction itself through `QAW <- (1 - A) * Q[, 1] + A * Q[, 2]`, so passing a separate `QAW` column would shift every column out of position and corrupt the estimate.
 
-The gap between standard TMLE and C-TMLE is most visible when near-positivity violations are present. The HAART cohort has none: the propensity scores estimated for the AIPW estimator run from `r round(min(g1), 2)` to `r round(max(g1), 2)`, and the C-TMLE estimate (`r sprintf("%.4f", fit_ctmle$est)`) is close to the standard TMLE estimate (`r sprintf("%.4f", ate_std)`). C-TMLE automatically finds the propensity score complexity that balances confounding adjustment against the instability of extreme weights.
+The difference between standard TMLE and C-TMLE shows itself when propensity scores approach 0 or 1. The HAART cohort has none that do: the propensity scores estimated for the AIPW estimator run from `r round(min(g1), 2)` to `r round(max(g1), 2)`, so no patient carries an extreme weight. The C-TMLE estimate (`r sprintf("%.4f", fit_ctmle$est)`) accordingly lands close to the standard TMLE estimate (`r sprintf("%.4f", ate_std)`), which is what collaborative selection should do when there is no instability to remove. The result also settles what C-TMLE is for. It does not give you a better model of treatment assignment. It gives you a propensity score whose complexity was chosen by weighing the confounding it adjusts for against the variance that extreme weights would add.
 
 
 ## A-TMLE: Adaptive TMLE {#sec-a-tmle}
@@ -387,27 +401,29 @@ CV-TMLE and C-TMLE improve the *same* single-sample analysis, giving better infe
 
 ### The intuition
 
-A-TMLE [@vanderlaan2024atmle] tackles the problem of safely borrowing strength from external data. Suppose you have a small randomized trial and a large observational database. Can you use the observational data to improve precision without introducing bias?
+A-TMLE [@vanderlaan2024atmle] takes on the problem of safely borrowing strength from external data. Suppose you have a small randomized trial and a large observational database. Can you use the observational data to improve precision without introducing bias?
 
-The trouble is that the observational data may differ from the trial population in unmeasured ways. Naive pooling can introduce bias, while ignoring the external data wastes information.
+The difficulty is that the observational data may differ from the trial population in unmeasured ways. Pooling the two sources as though they were one can introduce bias, and ignoring the external data wastes information.
 
-A-TMLE takes a middle course:
+A-TMLE does neither. It separates the part of the estimand that both sources contribute to from the part that measures how they differ, and estimates the second from the data:
 
-1. **Decompose the estimand**: Write the average treatment effect (ATE) as the difference between a "pooled ATE" (using both RCT and external data) and a "bias term" (the effect of being in the RCT on the outcome, conditional on treatment and covariates).
+1. **Decompose the estimand**: Write the average treatment effect as the difference between a pooled effect (estimated from the RCT and the external data together) and a bias term (the effect of being in the RCT on the outcome, conditional on treatment and covariates).
 2. **Data-adaptively estimate the bias**: Use machine learning to learn a working model for the bias term (a model that approximates the bias without being assumed correct). If the bias is simple (e.g., explained by measured covariates), large efficiency gains are possible.
 3. **Guarantee no harm**: By construction, A-TMLE is always at least as efficient as using the RCT data alone. If the external data are badly biased, A-TMLE learns to ignore them.
 
 ::: {.callout-important}
 ## The "no harm" guarantee
 
-A-TMLE's defining property is that borrowing external data can help but never hurt. The asymptotic variance of the A-TMLE estimator is at most equal to the variance of the TMLE using RCT data alone. The reason is that the working model for the bias (the difference between the external data and the trial) is selected by cross-validation. The smaller the selected bias model, the more the estimator borrows from the external data; when the bias needs a rich model, the estimator's precision falls back toward that of the RCT-only analysis.
+A-TMLE's defining property is that borrowing external data can help but never hurt. The asymptotic variance of the A-TMLE estimator is at most equal to the variance of the TMLE using RCT data alone. The reason is that the working model for the bias (the difference between the external data and the trial) is selected by cross-validation. The smaller the selected bias model, the more the estimator borrows from the external data. When the bias needs a rich model, the estimator's precision falls back toward that of the RCT-only analysis.
 
 This makes A-TMLE particularly attractive for regulatory settings, where borrowing from external controls must be justified.
 :::
 
-A-TMLE has a close sibling for the same data-fusion problem. ES-CV-TMLE (Experiment-Selector CV-TMLE) [@dang2022escvtmle] data-adaptively decides whether, and how, to augment an RCT's control arm with external data, selecting among candidate "experiments" (RCT-only versus RCT-plus-external-data) so as to guard against the bias that external controls can introduce. Like A-TMLE, it aims to gain precision from real-world data only when doing so does not compromise the validity of the effect estimate.
+A-TMLE has a close sibling for the same data-fusion problem. ES-CV-TMLE (Experiment-Selector CV-TMLE) [@dang2022escvtmle] decides data-adaptively whether to add external data to an RCT's control arm, and how much. It selects among candidate "experiments", the RCT alone or the RCT together with the external data, in a way that guards against the bias that external controls can introduce. Like A-TMLE, it aims to gain precision from real-world data only when doing so does not compromise the validity of the effect estimate.
 
 ### When to use A-TMLE
+
+A-TMLE applies when a second data source is available and its comparability to the trial is in question:
 
 - **Trials with external controls**: A-TMLE can augment a randomized trial's control arm with real-world controls. It needs the trial's own controls to learn the bias, so it does not apply to a single-arm trial.
 - **Underpowered RCTs**: When the trial is too small for adequate precision, external data can help, but only if the bias is manageable.
@@ -415,7 +431,7 @@ A-TMLE has a close sibling for the same data-fusion problem. ES-CV-TMLE (Experim
 
 ### Software
 
-A-TMLE is a relatively recent development. It is implemented in the `atmle` R package on GitHub, which builds on the `tlverse` package `sl3`, and @sec-atmle shows example code. As of 2026, no standalone CRAN package exists, but the methodology is described in detail with reproducible code in the original paper.
+A-TMLE is a relatively recent development. It is implemented in the `atmle` R package on GitHub, which builds on the `tlverse` package `sl3`, and @sec-atmle shows example code. As of 2026 it is not on the Comprehensive R Archive Network, and the original paper describes the methodology in detail with reproducible code. The outline below names the steps A-TMLE takes rather than running them.
 
 ```{r}
 #| label: atmle-concept
@@ -458,11 +474,13 @@ Start with CV-TMLE as your default. Asymptotically it is never worse than standa
 | Small RCT + large external database | **A-TMLE** | Data-adaptive borrowing with no-harm guarantee |
 | Analysis with parametric models only | **Standard TMLE** [@moore2009tmle] | Donsker condition satisfied by construction; least code to write |
 
-These variants are not mutually exclusive. CV-C-TMLE (cross-validated collaborative TMLE) combines the sample-splitting of CV-TMLE with the collaborative propensity score selection of C-TMLE.
+These variants are not mutually exclusive. CV-C-TMLE (cross-validated collaborative TMLE) combines the cross-fitting of CV-TMLE with the collaborative propensity score selection of C-TMLE.
 :::
 
 
 ## Comparison table: Standard TMLE, CV-TMLE, C-TMLE, A-TMLE
+
+The table below holds the estimand, the data, and the nuisance library fixed, and compares what the four estimators require and provide.
 
 | Feature | Standard TMLE | CV-TMLE | C-TMLE | A-TMLE |
 |:--------|:-------------|:--------|:-------|:-------|
@@ -473,7 +491,7 @@ These variants are not mutually exclusive. CV-C-TMLE (cross-validated collaborat
 | **Substitution estimator?** | Yes | Yes | Yes | Yes |
 | **Computational cost** | Low | Moderate (V-fold) | Moderate to high | High |
 | **R packages** | `tmle` | `tmle3` (tlverse) | `ctmle` | `atmle` (GitHub) |
-| **Key reference** | [@vanderLaan2011targeted] | [@zheng2010cvtmle] | [@vanderlaan2010ctmle] | [@vanderlaan2024atmle] |
+| **Main reference** | [@vanderLaan2011targeted] | [@zheng2010cvtmle] | [@vanderlaan2010ctmle] | [@vanderlaan2024atmle] |
 
 
 ## Check your understanding
@@ -482,14 +500,14 @@ These variants are not mutually exclusive. CV-C-TMLE (cross-validated collaborat
 <details>
 <summary><strong>Q1. CV-TMLE vs. standard TMLE: You are using a Super Learner with 20 candidate algorithms including neural networks and boosted trees. Should you use standard TMLE or CV-TMLE? Why?</strong></summary>
 
-Use CV-TMLE. With 20 candidates including neural networks and boosted trees, the Super Learner ensemble is highly data-adaptive and likely violates the Donsker condition. Standard TMLE's influence-curve-based variance estimator may be anti-conservative, leading to confidence intervals that are too narrow. CV-TMLE eliminates this concern by fitting nuisance models on training folds and targeting on validation folds.
+Use CV-TMLE. With 20 candidates including neural networks and boosted trees, the Super Learner ensemble is highly data-adaptive and likely violates the Donsker condition. Standard TMLE's influence-curve-based variance estimator may be anti-conservative, leading to confidence intervals that are too narrow. CV-TMLE removes that concern by fitting nuisance models on training folds and targeting on validation folds.
 
 </details>
 
 <details>
 <summary><strong>Q2. C-TMLE intuition: A colleague says "I should always make my propensity score model as flexible as possible to remove confounding bias." Explain why this can backfire, and how C-TMLE handles the problem.</strong></summary>
 
-A maximally flexible propensity score will fit the data perfectly, but estimated propensity scores near 0 or 1 create enormous clever covariates $H = A/g(W)$, making the targeting step unstable. The resulting TMLE estimate may have enormous variance even if the propensity score model is "better" in terms of treatment prediction. C-TMLE handles this by selecting propensity score complexity based on the *causal estimate's performance*, not treatment prediction performance. It may choose a simpler propensity score that produces a better-behaved TMLE estimate.
+A maximally flexible propensity score will fit the data closely, but estimated propensity scores near 0 or 1 create very large clever covariates $H = A/g(W)$, which makes the targeting step unstable. The resulting TMLE estimate may have a large variance even when that propensity score model predicts treatment better. C-TMLE handles this by selecting propensity score complexity on how the *causal estimate* performs, not on how well treatment is predicted. It may choose a simpler propensity score that produces a better-behaved TMLE estimate.
 
 </details>
 
@@ -510,17 +528,17 @@ A-TMLE gives large efficiency gains when the observational data come from a popu
 
 ## Sources and further reading
 
-- @zheng2010cvtmle: Asymptotic theory for CV-TMLE; proves asymptotic linearity and efficiency without the Donsker condition
-- @levy2018easy: Simplified implementation of CV-TMLE by stacking cross-validated predictions
-- @vanderlaan2019cvtmledml: Blog post comparing CV-TMLE and double machine learning; both achieve semiparametric efficiency through sample splitting
-- @zivich2021crossfit: Practical introduction to cross-fitting for doubly robust estimation
-- @vanderlaan2010ctmle: Original C-TMLE paper; collaborative propensity score estimation guided by the outcome model
-- @ju2017scalable: Scalable C-TMLE with pre-ordering strategies for high-dimensional data; the `ctmle` R package
-- @vanderlaan2024atmle: A-TMLE for combining RCT and real-world data with the no-harm guarantee
-- @dang2022escvtmle: ES-CV-TMLE; experiment-selector cross-validated TMLE for data-adaptively augmenting an RCT control arm with external data
-- @moore2009tmle: TMLE for covariate adjustment in randomized trials with binary outcomes
-- @chernozhukov2018dml: Double/debiased machine learning; the estimating-equation counterpart to CV-TMLE
-- @vanderLaan2011targeted: Targeted Learning textbook; covers standard TMLE, CV-TMLE, and C-TMLE, and predates A-TMLE
+- @zheng2010cvtmle gives the asymptotic theory for CV-TMLE and proves asymptotic linearity and efficiency without the Donsker condition.
+- @levy2018easy sets out a simplified implementation of CV-TMLE that stacks cross-validated predictions.
+- @vanderlaan2019cvtmledml is a blog post comparing CV-TMLE and double machine learning. Both achieve semiparametric efficiency through cross-fitting.
+- @zivich2021crossfit is a practical introduction to cross-fitting for doubly robust estimation.
+- @vanderlaan2010ctmle is the original C-TMLE paper, which introduces collaborative propensity score estimation guided by the outcome model.
+- @ju2017scalable develops scalable C-TMLE with pre-ordering strategies for high-dimensional data and documents the `ctmle` R package.
+- @vanderlaan2024atmle introduces A-TMLE for combining RCT and real-world data with the no-harm guarantee.
+- @dang2022escvtmle introduces ES-CV-TMLE, the experiment-selector cross-validated TMLE that adds external data to an RCT control arm data-adaptively.
+- @moore2009tmle covers TMLE for covariate adjustment in randomized trials with binary outcomes.
+- @chernozhukov2018dml introduces double/debiased machine learning, the estimating-equation counterpart to CV-TMLE.
+- @vanderLaan2011targeted is the Targeted Learning textbook. It covers standard TMLE, CV-TMLE, and C-TMLE, and predates A-TMLE.
 
 ## What comes next
 
