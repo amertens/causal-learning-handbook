@@ -3,7 +3,7 @@ subtitle: "Full step-by-step implementation for two time points"
 format: html
 ---
 
-# L-TMLE by Hand: An Optional Technical Companion {#sec-ltmle-by-hand}
+# L-TMLE by hand: an optional technical companion {#sec-ltmle-by-hand}
 
 *Estimated reading time: 30 minutes*
 
@@ -17,7 +17,7 @@ format: html
 
 ::: {.callout-note}
 ## Optional / advanced chapter
-This chapter works through the full L-TMLE implementation by hand, for readers who want to see the algorithm run one line of code at a time. It uses the same two-time-point HIV simulation as the preceding conceptual chapter. **Most applied readers can skip it** and go straight to the LMTP chapters, @sec-adherence-shift and @sec-applied-lmtp, which give the recommended workflow for realistic longitudinal interventions. Come back here when you need to see the internals.
+This chapter works through a full longitudinal targeted maximum likelihood estimation (L-TMLE) implementation by hand, for readers who want to see the algorithm run one line of code at a time. It uses the same two-time-point HIV simulation as the preceding conceptual chapter. **Most applied readers can skip it** and go straight to the chapters on modified treatment policies, @sec-adherence-shift and @sec-applied-lmtp, which give the recommended workflow for realistic longitudinal interventions. Come back here when you need to see the internals.
 :::
 
 ```{r}
@@ -36,7 +36,7 @@ logit <- function(p) log(p / (1 - p))
 
 ## Setup: simulated data
 
-We use the same simulated two-time-point HIV cohort as @sec-illustrated-ltmle, modeled on the HAART cohort [@vanderwal2011ipw]. The data encode treatment-confounder feedback. ART adherence at visit 1 ($A_1$) raises CD4 ($L_1$), which in turn affects visit-2 adherence ($A_2$) and virologic failure ($Y$). Baseline covariates enter as a single score, $W$, that combines age, sex, baseline CD4, and baseline viral load.
+We use the same simulated two-time-point HIV cohort as @sec-illustrated-ltmle, modeled on the highly active antiretroviral therapy (HAART) cohort [@vanderwal2011ipw]. The data-generating process builds in treatment-confounder feedback. Adherence to antiretroviral therapy at visit 1 ($A_1$) raises CD4 ($L_1$), which in turn affects visit-2 adherence ($A_2$) and virologic failure ($Y$). Baseline covariates enter as a single score, $W$, that combines age, sex, baseline CD4, and baseline viral load.
 
 ```{r}
 set.seed(2026)
@@ -62,6 +62,8 @@ Y <- rbinom(n, 1, plogis(-0.8 - 0.4 * A1 - 0.5 * A2 - 0.6 * L1 + 0.2 * W))  # st
 dat <- tibble(W, A1, L1, A2, Y)
 ```
 
+Every estimate below is compared against $E[Y^{(1,1)}]$, the risk of virologic failure if every patient had adhered at both visits. Because we wrote the data-generating process, the chunk below computes it from a large sample drawn under the regime itself.
+
 ```{r}
 # Oracle truth (separate seed, large MC sample)
 set.seed(9999)
@@ -74,9 +76,9 @@ cat("True E[Y^(1,1)]:", round(true_EY_11, 4), "\n")
 ```
 
 
-## Phase A: Estimate the treatment mechanisms
+## Phase A: estimate the treatment mechanisms
 
-At each time point, estimate the probability of receiving treatment conditional on the observed history.
+Targeting reweights patients by how likely they were to follow the target regime, so that probability is the first thing to estimate. At each time point, estimate the probability of receiving treatment conditional on the observed history.
 
 ```{r}
 # Time 1: P(A1 = 1 | W)
@@ -96,13 +98,17 @@ g_cumulative <- g1_hat * g2_under_a1  # <3>
 cat("Cumulative g range:", round(range(g_cumulative), 3), "\n")
 ```
 1. `pmax(0.01, pmin(0.99, ...))` truncates each propensity score to $[0.01, 0.99]$, which limits how large the clever covariate (the inverse probability weight used in the targeting steps below) can get. The 0.01 floor is a common default; tighter truncation (e.g. 0.025) reduces variance from extreme weights at some cost in bias.
-2. `predict(g2_mod, newdata = dat %>% mutate(A1 = 1), ...)` evaluates $\hat{g}_2(A_1 = 1, L_1, W)$ for every observation. This is the probability of adhering at visit 2 *under the target regime* (A1 forced to 1), not under the observed A1. Feeding the counterfactual history through the model is what gives the correct regime probability.
+2. `predict(g2_mod, newdata = dat %>% mutate(A1 = 1), ...)` computes $\hat{g}_2(A_1 = 1, L_1, W)$ for every observation. This is the probability of adhering at visit 2 *under the target regime* ($A_1$ forced to 1), not under the observed $A_1$. Feeding the counterfactual history through the model is what gives the correct regime probability.
 3. Under "always adhere," the joint regime probability factors as $P(A_1=1 \mid W) \times P(A_2=1 \mid A_1=1, L_1, W)$ by the chain rule for sequential treatments. Small values here flag near-positivity violations: patients who would very rarely follow the full target regime.
 
+Read the printed range as the first positivity check of this analysis: its lower end is the estimated probability of following "always adhere" for the patient least likely to follow it, and its reciprocal is the largest weight any patient receives.
 
-## Phase B: Sequential outcome regression (backwards)
 
-### Step 2a: Model the final outcome
+## Phase B: sequential outcome regression (backwards)
+
+### Step 2a: model the final outcome
+
+The outcome regressions run backwards in time, so they start at visit 2: what would each patient's risk of virologic failure be if they adhered at both visits?
 
 Fit $E[Y \mid A_2, L_1, A_1, W]$, conditioning on $L_1$ to deconfound $A_2$. Then predict for every patient with both treatments set to the regime's values, $A_1 = 1$ and $A_2 = 1$.
 
@@ -112,9 +118,9 @@ Q2_A1A2is1 <- predict(Q2_mod, newdata = dat %>% mutate(A1 = 1, A2 = 1), type = "
 cat("Q2(A1=1, A2=1) range:", round(range(Q2_A1A2is1), 4), "\n")
 ```
 
-### Step 2b: Move backwards (the critical step)
+### Step 2b: move backwards (the critical step)
 
-Regress the time-2 predictions on $(A_1, W)$ only, **without** conditioning on $L_1$. This integrates $L_1$ out and so preserves the mediated effect of $A_1$ through $L_1$. This backwards, sequential-regression construction is due to @bang2005doubly.
+Visit 1 comes next, and the question changes: we now want the average risk across the CD4 values that forcing $A_1 = 1$ would have produced. So we regress the time-2 predictions on $(A_1, W)$ only, **without** conditioning on $L_1$. Leaving $L_1$ out integrates it out over its distribution under the intervention, and so preserves the effect of $A_1$ that is mediated through $L_1$. This backwards, sequential-regression construction is due to @bang2005doubly.
 
 ```{r}
 Q1_mod <- glm(Q2_A1A2is1 ~ A1 + W, family = quasibinomial, data = dat)
@@ -123,16 +129,16 @@ cat("G-computation estimate E[Y^(1,1)]:", round(mean(Q1_A1is1), 4), "\n")
 cat("True E[Y^(1,1)]:                  ", round(true_EY_11, 4), "\n")
 ```
 
-This is longitudinal g-computation [@hernan2025whatif]. It leans on every model being correctly specified. The targeting steps below add robustness.
+Averaging those time-1 predictions is longitudinal g-computation [@hernan2025whatif], and the printed estimate is close to the truth. That tells us the backwards pass is coded correctly, not that the estimator is robust: it still depends on every model above being correctly specified. The targeting steps below add that protection.
 
 
-## Phase C: Targeting for double robustness
+## Phase C: targeting for double robustness
 
-The targeting steps below implement the longitudinal TMLE algorithm of @vanderLaan2012ltmle. Working backwards from the last time point, each initial outcome model is fluctuated along its clever covariate until the empirical mean of the efficient influence curve (the efficient influence function of @sec-doubly-robust-tmle, written out for two time points in the callout after the final estimate) is zero.
+The targeting steps below add the correction for misspecification that g-computation lacks. They are the longitudinal version of targeted maximum likelihood estimation (TMLE) from @sec-doubly-robust-tmle, in the form given by @vanderLaan2012ltmle. Targeting also runs backwards: at each time point, the initial outcome model is fluctuated along its clever covariate, built from the estimated treatment probabilities, until the empirical mean of the efficient influence curve is zero. That curve is written out for two time points in the callout after the final estimate.
 
 ### Target at time 2
 
-The clever covariate at time 2 is the inverse cumulative probability of following the full regime:
+Targeting starts at visit 2, the only time point whose outcome model is fitted to the observed $Y$. The clever covariate at time 2 is the inverse cumulative probability of following the full regime:
 
 $$
 H_2 = \frac{I(A_1 = 1, A_2 = 1)}{\hat{g}_1(W) \times \hat{g}_2(1, L_1, W)}
@@ -154,9 +160,11 @@ cat("Epsilon at time 2:", round(eps2, 5), "\n")
 2. `-1` suppresses the intercept; `offset(logit(QA_init_t2))` anchors the logit of the initial $\hat{Q}_2$ as the starting value, so the model estimates only the scalar shift $\hat{\epsilon}_2$.
 3. The TMLE update applies $\hat{\epsilon}_2$ on the logit scale, evaluated under $A_1 = 1$ and $A_2 = 1$ using the cumulative propensity score in the denominator. The `plogis(logit(...) + eps / g)` pattern is the canonical targeting-step update formula for a binary outcome.
 
-The coefficient $\hat{\epsilon}_2$ measures how much the initial outcome model needs correcting; a value near zero means the initial fit was already close to calibrated for the causal estimand.
+The coefficient $\hat{\epsilon}_2$ measures how much the initial outcome model needs correcting. A value near zero, as here, means the initial fit was already close to calibrated for the causal estimand. The updated predictions are what the time-1 step regresses on, so the correction is carried backward instead of discarded.
 
 ### Target at time 1
+
+The time-2 update changed the predicted risks under the regime, so the time-1 regression is refit on those updated predictions and then fluctuated along the time-1 clever covariate, the inverse probability of adhering at visit 1.
 
 ```{r}
 Q1_mod_updated <- glm(Q2_star ~ A1 + W, family = quasibinomial, data = dat)  # <1>
@@ -177,17 +185,21 @@ cat("Epsilon at time 1:", round(eps1, 5), "\n")
 
 ## The final L-TMLE estimate
 
+Both time points have now been targeted, so averaging the updated time-1 predictions over the sample gives the estimate of the risk had every patient adhered at both visits.
+
 ```{r}
 ltmle_est_11 <- mean(Q1_star)
 cat("L-TMLE estimate E[Y^(1,1)]:", round(ltmle_est_11, 4), "\n")
 cat("True E[Y^(1,1)]:           ", round(true_EY_11, 4), "\n")
 ```
 
+One data set cannot show that an estimator is unbiased, so read the small distance from the truth as a check on the implementation.
+
 
 ::: {.callout-note}
 ## The efficient influence curve
 
-The object that both the standard errors and the targeting step are built around is the efficient influence curve. For this two-time-point parameter it is
+Both the targeting step and the standard errors are built from the efficient influence curve. For this two-time-point parameter it is
 
 $$
 D = H_2\,(Y - Q_2^{*}) + H_1\,(Q_2^{*} - Q_1^{*}) + (Q_1^{*} - \psi),
@@ -197,13 +209,13 @@ H_2 = \frac{I(A_1 = 1,\, A_2 = 1)}{g_1\, g_2},
 H_1 = \frac{I(A_1 = 1)}{g_1}.
 $$
 
-Its three pieces are the time-2 residual $H_2\,(Y - Q_2^{*})$, the time-1 projection $H_1\,(Q_2^{*} - Q_1^{*})$, and the centering term $Q_1^{*} - \psi$, where $\psi$ is the target, $E[Y^{(1,1)}]$. The efficient influence curve is the mean-zero gradient of the estimand, and, when both the outcome regressions and the treatment models are estimated consistently (at fast enough rates), its variance divided by $n$ is the estimator's asymptotic variance. The targeting step makes its empirical mean zero. That is why the same expression, evaluated at the targeted $Q_2^{*}$ and $Q_1^{*}$, supplies both the point estimate's correction and its standard error [@vanderLaan2012ltmle].
+Its three pieces are the time-2 residual $H_2\,(Y - Q_2^{*})$, the time-1 projection $H_1\,(Q_2^{*} - Q_1^{*})$, and the centering term $Q_1^{*} - \psi$, where $\psi$ is the target, $E[Y^{(1,1)}]$. The efficient influence curve is the mean-zero gradient of the estimand. When both the outcome regressions and the treatment models are estimated consistently, and at fast enough rates, its variance divided by $n$ is the estimator's asymptotic variance. The targeting step makes its empirical mean zero in the sample at hand. That is why the same expression, evaluated at the targeted $Q_2^{*}$ and $Q_1^{*}$, supplies both the point estimate's correction and its standard error [@vanderLaan2012ltmle].
 :::
 
 
 ## Comparing estimators
 
-Each estimator fits the outcome and treatment models it needs as logistic regressions, with main terms only except for an $A_1 \times A_2$ interaction in the final outcome model, which here is correctly specified for $Y$. The naive plug-in still misses the truth, and not because of finite-sample noise: it standardizes over the *observed* $L_1$ distribution rather than the $L_1$ distribution induced by forcing $A_1 = 1$. In this data-generating process $L_1$ shifts upward with $A_1$ (adhering at visit 1 adds $1.2$ to the mean of $L_1$), and higher $L_1$ lowers the risk of failure, so fixing $L_1$ at its observed, lower values biases the naive estimate upward. G-computation and L-TMLE avoid this by propagating the intervention through the backwards regression that integrates $L_1$ out under $A_1 = 1$. The small gap that remains for those two estimators is well within one standard error (@fig-estimator-comparison), so it is consistent with sampling noise. The naive point estimate is biased, so its confidence interval misses the true value here, and because that bias does not shrink as the sample grows, intervals built this way would usually miss the truth in repeated samples.
+How much does the backwards construction matter? The chunk below estimates $E[Y^{(1,1)}]$ four ways on the same data: a naive logistic regression, g-computation, inverse probability of treatment weighting (IPTW), and L-TMLE. Each estimator fits the outcome and treatment models it needs as logistic regressions, with main terms only except for an $A_1 \times A_2$ interaction in the final outcome model, which here is correctly specified for $Y$. The data, the estimand, and the covariates are held fixed, so what differs is how each one uses $L_1$.
 
 ```{r}
 naive_mod <- glm(Y ~ A1 + A2 + L1 + W, family = binomial, data = dat)
@@ -265,6 +277,10 @@ comparison <- tibble(
 comparison |> mutate(across(where(is.numeric), ~ round(.x, 4))) |> as.data.frame()
 ```
 
+The naive plug-in misses the truth, and not because of finite-sample noise: it standardizes over the *observed* $L_1$ distribution rather than the $L_1$ distribution induced by forcing $A_1 = 1$. In this data-generating process $L_1$ shifts upward with $A_1$ (adhering at visit 1 adds $1.2$ to the mean of $L_1$), and higher $L_1$ lowers the risk of failure, so fixing $L_1$ at its observed, lower values biases the naive estimate upward. G-computation and L-TMLE avoid this by propagating the intervention through the backwards regression that integrates $L_1$ out under $A_1 = 1$.
+
+The small gap that remains for those two estimators is well within one standard error (@fig-estimator-comparison), so it is consistent with sampling noise. The naive point estimate is biased instead, so its confidence interval misses the true value here, and because that bias does not shrink as the sample grows, intervals built this way would usually miss the truth in repeated samples.
+
 ```{r}
 #| label: fig-estimator-comparison
 #| fig-cap: "Estimates of the risk of virologic failure had every patient adhered at both visits, from one simulated data set of 5,000 patients. Error bars show 95% confidence intervals, the estimate plus or minus 1.96 standard errors. The standard error comes from the delta method for the naive regression, from the influence function of the normalized weighted mean for IPTW, and from the efficient influence curve for L-TMLE. G-computation uses the same curve evaluated at its untargeted fits, so its standard error is approximate. The dashed red line marks the true value, computed from 100,000 patients simulated under that regime. IPTW: inverse probability of treatment weighting; L-TMLE: longitudinal targeted maximum likelihood estimation."
@@ -284,7 +300,7 @@ ggplot(plot_df, aes(x = Estimate, y = factor(Method, levels = rev(plot_df$Method
 
 ## Sequential double robustness
 
-Standard L-TMLE, as coded above and in the `ltmle` package, is consistent if, for some time point $t$, the treatment models up to $t$ and the outcome regressions after $t$ are correctly specified. With two time points, that means both outcome regressions, both treatment models, or the time-1 treatment model with the time-2 outcome regression (@tbl-sequential-dr). The stronger guarantee, consistency whenever at each time point either the outcome regression or the treatment model is correct, is called sequential double robustness. It belongs to sequentially doubly robust estimators such as `lmtp_sdr` [@diaz2021lmtp], not to standard L-TMLE.
+Which of the models fitted above have to be right? Standard L-TMLE, as coded above and in the `ltmle` package, is consistent if, for some time point $t$, the treatment models up to $t$ and the outcome regressions after $t$ are correctly specified. With two time points, that means both outcome regressions, both treatment models, or the time-1 treatment model with the time-2 outcome regression (@tbl-sequential-dr).
 
 | Correct at time 2 | Correct at time 1 | L-TMLE consistent? |
 |---|---|---|
@@ -296,10 +312,12 @@ Standard L-TMLE, as coded above and in the `ltmle` package, is consistent if, fo
 
 : Robustness of two-time-point L-TMLE: consistency holds if both outcome regressions, both treatment models, or the time-1 treatment model and the time-2 outcome regression are correct [@vanderLaan2012ltmle]. {#tbl-sequential-dr}
 
+The one combination this does not cover is the time-2 treatment model paired with the time-1 outcome regression. Consistency whenever at each time point either the outcome regression or the treatment model is correct is a stronger guarantee, called sequential double robustness. It belongs to sequentially doubly robust estimators such as `lmtp_sdr` [@diaz2021lmtp], not to standard L-TMLE.
+
 
 ## Scaling to T time points
 
-With $T$ time points, the same pattern applies:
+Nothing in the construction above depends on there being only two time points. With $T$ time points, the same pattern applies:
 
 1. Estimate $\hat{g}_t$ for $t = 1, \ldots, T$.
 2. Start at time $T$: fit $\hat{Q}_T$, target with $H_T$, the indicator of following the regime through time $T$ divided by $\hat{g}_1 \times \cdots \times \hat{g}_T$.
@@ -320,4 +338,4 @@ Each backwards step conditions on $L_t$ where it confounds future treatment, and
 
 ## What comes next
 
-With the machinery visible, @sec-adherence-shift returns to clinical questions and asks a more realistic one: not what happens if everybody takes the drug perfectly, but what happens if the adherence distribution shifts.
+The regime worked through here forces perfect adherence at every visit, which no real patient population follows. @sec-adherence-shift adds the intervention that replaces it: a shift in the whole adherence distribution. That keeps the positivity assumption plausible and gives an estimand a clinician can act on, estimated with the same backwards logic.
