@@ -22,14 +22,14 @@ therapy (HAART) initiation on mortality
 in an HIV cohort. They assembled clinic records, adjusted for
 dozens of confounders, and ran an inverse probability of treatment weighting
 (IPTW) analysis. The result was startling: a risk
-ratio of 0.12 for mortality, implying HAART cut the death rate by 88%. Clinicians
+ratio of 0.12 for mortality, implying HAART cut the risk of death by 88%. Clinicians
 welcomed the magnitude, but epidemiologists were skeptical. When the
 analysts inspected the propensity score distribution, they found the problem.
 Patients with very low CD4 counts and recent opportunistic infections were
 essentially *always* started on HAART under the guidelines in force at the time.
 A small number who never initiated despite meeting those criteria looked
 nothing like anyone else in the cohort. Those untreated, very-low-CD4 patients had
-near-zero propensity scores for "no HAART," so their inverse-probability weights
+propensity scores near 1, so their probability of going untreated was near zero and their inverse-probability weights
 were enormous. A handful of them dominated the entire estimate.
 
 The culprit was a **positivity violation**: the data contained patient profiles for
@@ -60,7 +60,7 @@ Imagine you want to estimate the causal effect of a drug versus no drug across a
 patients in your study. Positivity says: **for every type of patient defined by the
 confounders you adjust for, both treatment options must be possible.** If some patient
 profiles always receive the drug (or never receive it), you have no observed
-counterfactual for that stratum, and the causal contrast there is not identifiable from
+comparison group for that stratum, and the causal contrast there is not identifiable from
 data alone. You cannot learn the effect of a treatment in patients who would never have received it, any more than a phone poll can capture the views of people who never pick up.
 
 ### Formal definition
@@ -74,7 +74,7 @@ $$
 {#eq-positivity}
 
 In words: the probability of receiving each treatment value, conditional on covariates,
-is bounded away from zero and one.
+is strictly between zero and one.
 
 ### Connection to identification
 
@@ -93,15 +93,15 @@ Positivity is a bit like having a restaurant review for every item on the menu. 
 
 ### Positivity with continuous or high-dimensional covariates
 
-The formal definition above is stated for discrete $W$, where we require $P(A = a \mid W = w) > 0$ at every support point. When $W$ is continuous or high-dimensional, the condition generalizes to positivity **almost surely**: the propensity score $g(W) = P(A = 1 \mid W)$ must be bounded away from 0 and 1 with probability one in the analysis population.
+The formal definition above is stated for discrete $W$, where we require $P(A = a \mid W = w) > 0$ at every support point. When $W$ is continuous or high-dimensional, the condition generalizes to positivity **almost surely**: the propensity score $g(W) = P(A = 1 \mid W)$ must lie strictly between 0 and 1 with probability one in the analysis population.
 
-**In symbols.** There exist constants $0 < \delta_L \leq \delta_U < 1$ such that $\delta_L \leq g(W) \leq \delta_U$ almost surely. In applied work, this means the estimated propensity scores should stay away from 0 and 1 for every observation that contributes to the analysis, not just on average.
+Stable estimation relies on a stronger condition, **strong positivity**: there exist constants $0 < \delta_L \leq \delta_U < 1$ such that $\delta_L \leq g(W) \leq \delta_U$ almost surely. In applied work, this means the estimated propensity scores should stay away from 0 and 1 for every observation that contributes to the analysis, not just on average.
 
-When propensity scores approach 0 or 1 for a non-negligible fraction of the sample, the effective sample size shrinks, influence-function-based variance estimates grow, and the causal estimand becomes poorly identified in the tails of the covariate distribution. If elderly patients with renal impairment are almost never prescribed the new drug, the propensity score for that group approaches zero, and estimates for their subgroup rest entirely on model extrapolation.
+When propensity scores approach 0 or 1 for a non-negligible fraction of the sample, the effective sample size (how many equally weighted patients the weighted sample is worth) shrinks, influence-function-based variance estimates grow, and the causal estimand becomes poorly estimated in the tails of the covariate distribution. If elderly patients with renal impairment are almost never prescribed the new drug, the propensity score for that group approaches zero, and estimates for their subgroup rest entirely on model extrapolation.
 
-When positivity fails for a subpopulation, the better response is often to **revise the estimand** instead of truncating weights or extrapolating. Modified treatment policies and stochastic interventions (see @sec-adherence-shift) define interventions that stay within the observed data support by construction, so there is no need to estimate treatment effects in regions where the data are sparse.
+When positivity fails for a subpopulation, the better response is often to **revise the estimand** instead of truncating weights or extrapolating. Modified treatment policies and stochastic interventions (see @sec-adherence-shift) can be defined to stay within the observed data support, so there is no need to estimate treatment effects in regions where the data are sparse.
 
-Alternatively, one can restrict the target population to the subset with adequate overlap, acknowledging that the resulting estimate answers a different (but well-defined) causal question. This often arises in claims-based studies when certain comorbidity profiles are strongly associated with one treatment, leaving little or no overlap for the alternative.
+Alternatively, one can restrict the target population to the subset with adequate overlap, accepting that the resulting estimate answers a different (but well-defined) causal question. This often arises in claims-based studies when certain comorbidity profiles are strongly associated with one treatment, leaving little or no overlap for the alternative.
 
 ---
 
@@ -122,7 +122,7 @@ definition or by design [@petersen2014causal].
 | Pediatric drug not approved for adults | Regulatory prohibition |
 | Dialysis only available at certain facilities | Geographic/logistic constraint |
 
-Because the treatment is truly impossible, you should **redefine the target population**
+Because the treatment is impossible, you should **redefine the target population**
 to exclude those strata. Estimating a causal effect for patients who could
 never be treated asks a question the world cannot answer, not just one the
 data cannot answer.
@@ -136,7 +136,7 @@ strata.
 | Example | Why practical |
 |---------|--------------|
 | Very elderly patients rarely prescribed a newer drug | Clinical preference, not prohibition |
-| Patients with severe liver disease rarely enrolled in trials | Selection bias, not impossibility |
+| Patients with severe liver disease rarely prescribed a drug cleared by the liver | Clinical caution, not prohibition |
 | Patients at small rural sites rarely receive complex interventions | Resource constraints |
 
 Practical violations are more insidious because they can be hard to detect. The
@@ -146,7 +146,7 @@ estimator is being forced to extrapolate.
 ::: {.callout-warning}
 ## Adjusting for more confounders can make positivity worse
 
-Adding covariates reduces confounding bias (good) but splits the data into finer
+Adding confounders reduces confounding bias (good) but splits the data into finer
 strata, each with fewer patients (bad for positivity). Exchangeability and positivity
 pull against each other. Collaborative TMLE (@sec-c-tmle) helps manage this
 trade-off, but no method can eliminate it.
@@ -179,8 +179,11 @@ ps_true <- plogis(logit_ps)
 A <- rbinom(n, 1, prob = ps_true)
 
 # Outcome (binary: adverse event within 1 year)
-lp_y <- -3 + 0.03 * age + 0.8 * severity - 0.5 * A + 0.01 * A * age
-Y <- rbinom(n, 1, plogis(lp_y))
+# risk_y() is the true risk under treatment A; we reuse it to compute the true ATE
+risk_y <- function(age, severity, A) {
+  plogis(-3 + 0.03 * age + 0.8 * severity - 0.5 * A + 0.01 * A * age)
+}
+Y <- rbinom(n, 1, risk_y(age, severity, A))
 
 dat <- tibble(age, severity, A, Y, ps_true)
 
@@ -203,8 +206,8 @@ dat |>
   knitr::kable(digits = 3, caption = "Treatment prevalence by age group and severity")
 ```
 
-Look at the older, high-severity stratum. Treatment is rare there, sometimes
-vanishingly so. That is our positivity problem.
+Look down the last column. Treatment is rare in every stratum, sometimes
+vanishingly so: the 66 to 75 high-severity stratum has no treated patients at all. That is our positivity problem.
 
 ### Propensity score density plots
 
@@ -213,7 +216,7 @@ propensity score, separated by treatment group.
 
 ```{r}
 #| label: fig-ps-overlap-sim
-#| fig-cap: "Propensity score distributions by treatment group in the simulated data. Good overlap (both groups spanning the full range) supports positivity; mass piling up near 0 or 1 in only one group signals near-violations."
+#| fig-cap: "Propensity score distributions by treatment group in the simulated data. Good overlap (both groups covering the full range) supports positivity; mass piling up near 0 or 1 in only one group signals near-violations."
 #| code-fold: true
 # Fit a propensity score model
 ps_model <- glm(A ~ age * severity + I(age^2), data = dat, family = binomial)
@@ -230,12 +233,12 @@ ggplot(dat, aes(x = ps_hat, fill = factor(A))) +
     y = "Density",
     fill = "Group",
     title = "Propensity score overlap plot",
-    subtitle = "Non-overlapping regions in the tails, where one group carries density the other lacks, signal near-violations"
+    subtitle = NULL
   ) +
   theme_minimal()
 ```
 
-Good overlap looks like the two densities sitting on top of each other across most of the propensity score range. Bad overlap looks like one group carrying density where the other has none. The non-overlapping region is where positivity is violated.
+Good overlap looks like the two densities covering the same range of propensity scores, even if their shapes differ. Bad overlap looks like one group carrying density where the other has none. The non-overlapping region is where positivity is violated.
 
 ### Numerical overlap summaries
 
@@ -254,7 +257,7 @@ dat |>
   knitr::kable(digits = 4, caption = "Propensity score distribution by treatment group")
 ```
 
-Read the table down the minimum and 5th-percentile columns. A treated group whose lowest scores sit near 0, or an untreated group whose highest scores sit near 1, contains patients with almost no counterparts in the other arm.
+Read the table down the minimum and 5th-percentile columns. A treated group whose lowest scores sit near 0, or an untreated group whose highest scores sit near 1, marks a region where that arm is nearly absent, so the other arm's patients there have almost no counterparts.
 
 ### Identifying problematic covariate strata
 
@@ -278,13 +281,13 @@ dat |>
 
 ### A reusable data-support report
 
-It is easier to run the checks above as a single routine that returns the numbers to look at before you trust any weighted or standardized estimate. Pass the treatment, the estimated propensity score, and a covariate frame; the report gives back the propensity mass in the tails, the largest stabilized weight, the effective sample size, and the covariate balance before and after weighting. Later chapters refer back to these checks instead of re-deriving them.
+It is easier to run the checks above as a single routine that returns the numbers to look at before you trust any weighted or standardized estimate. Pass the treatment, the estimated propensity score, and a covariate frame; the report gives back the propensity mass in the tails, the largest stabilized weight, the effective sample size in each arm, and the covariate balance before and after weighting. Later chapters refer back to these checks instead of re-deriving them.
 
 ```{r}
 #| code-fold: show
 data_support_report <- function(A, ps, W) {
   w   <- ifelse(A == 1, mean(A) / ps, mean(1 - A) / (1 - ps))   # stabilized weights
-  ess <- sum(w)^2 / sum(w^2)
+  ess <- function(x) sum(x)^2 / sum(x^2)                        # computed within each arm
   smd <- sapply(W, function(x) {
     s  <- sqrt((var(x[A == 1]) + var(x[A == 0])) / 2)           # pooled SD
     c(before = (mean(x[A == 1]) - mean(x[A == 0])) / s,
@@ -295,8 +298,9 @@ data_support_report <- function(A, ps, W) {
     pct_ps_below_05  = round(100 * mean(ps < 0.05), 1),
     pct_ps_above_95  = round(100 * mean(ps > 0.95), 1),
     max_stab_weight  = round(max(w), 1),
-    effective_n      = round(ess),
-    nominal_n        = length(A),
+    effective_n      = c(treated   = round(ess(w[A == 1]), 1),
+                         untreated = round(ess(w[A == 0]), 1)),
+    nominal_n        = c(treated = sum(A == 1), untreated = sum(A == 0)),
     smd_before_after = round(t(smd), 3)
   )
 }
@@ -304,16 +308,33 @@ data_support_report <- function(A, ps, W) {
 data_support_report(dat$A, dat$ps_hat, dat[, c("age", "severity")])
 ```
 
-Read it as a checklist. Any appreciable mass with a propensity below 0.05 or above 0.95 flags patients with little counterfactual support. A maximum stabilized weight in the tens or hundreds, or an effective sample size far below the nominal count, means a few patients dominate. The standardized mean differences should shrink toward zero after weighting; a covariate whose imbalance persists is one the weights failed to balance, which sends you back to the propensity model. The covariate-by-treatment cell table above complements this by exposing exact structural zeros. The per-stratum version of the same positivity check, applied inside each subgroup, appears in @sec-effect-modification.
+Read it as a checklist. Any appreciable mass with a propensity below 0.05 or above 0.95 flags patients with little counterfactual support. A maximum stabilized weight in the tens or hundreds, or an effective sample size far below the nominal count in either arm, means a few patients dominate that arm. The standardized mean differences should shrink toward zero after weighting; a covariate whose imbalance persists is one the weights failed to balance, which sends you back to the propensity model. The covariate-by-treatment cell table above complements this by exposing empty cells, though only subject knowledge can say whether a zero is structural or practical. The per-stratum version of the same positivity check, applied inside each subgroup, appears in @sec-effect-modification.
 
 ---
 
 ## How positivity problems affect different estimators {#sec-estimator-effects}
 
 Using our simulated data, let us see how each estimator behaves when positivity is
-violated. Instead of comparing each estimate of the average treatment effect (ATE) with the
-true value, we judge the estimates by their *stability* and *plausibility*, because
-in real data the truth is unknown and these are the only signals you have.
+violated. In real data the truth is unknown, and the *stability* and *plausibility* of
+the estimates are the only signals you have. Here we wrote the outcome model ourselves,
+so we also know the true average treatment effect (ATE) on the risk-difference scale
+and can check each estimate against it. We average each patient's true risk
+difference over a very large population drawn from the same covariate distribution.
+
+```{r}
+#| code-fold: true
+set.seed(2025)
+pop <- tibble(
+  age      = rnorm(1e6, mean = 60, sd = 12),
+  severity = rbinom(1e6, 1, prob = 0.4)
+) |>
+  mutate(true_rd = risk_y(age, severity, 1) - risk_y(age, severity, 0))
+
+true_ate <- mean(pop$true_rd)
+cat("True ATE:", round(true_ate, 3), "\n")
+```
+
+The true ATE is `r round(true_ate, 3)`. In this model treatment lowers the risk of the adverse event in younger patients and raises it in older ones, and averaged over everyone it raises the risk slightly. Keep this number in mind as you read the estimates below.
 
 ### IPTW: extreme weights
 
@@ -349,12 +370,14 @@ ate_iptw <- dat |>
 cat("IPTW ATE estimate:", round(ate_iptw, 3), "\n")
 ```
 
+The IPTW estimate, `r round(ate_iptw, 3)`, lands on the wrong side of zero; the true ATE is `r round(true_ate, 3)`. Only `r sum(dat$A)` patients were treated and the largest weight is `r round(max(dat$ipw))`, so the estimate depends heavily on which few older or sicker patients happened to be treated. Another draw from the same model could miss just as far in the other direction.
+
 ::: {.callout-important}
 ## Why extreme weights are dangerous
 
 A single patient with a weight of 50 counts as much as 50 patients. If that patient
-has an unusual outcome (by chance), it can shift the entire ATE estimate. This is not
-bias in the usual sense; it is **finite-sample instability** driven by near-violations
+has an unusual outcome (by chance), it can shift the entire ATE estimate. This is
+**finite-sample instability**, and it can come with bias as well [@petersen2012positivity], both driven by near-violations
 of positivity.
 :::
 
@@ -381,6 +404,8 @@ cat("G-computation ATE estimate:", round(ate_gcomp, 3), "\n")
 G-computation may look stable, but that stability is an illusion. It rests entirely on
 the parametric model being correct in the extrapolation region, and there are no data to
 check it there. The model might predict that a 90-year-old with severe comorbidities would benefit from treatment, but if no such patient was ever treated, that prediction is speculation dressed up as an estimate.
+
+Here the speculation misses: the g-computation estimate is `r round(ate_gcomp, 3)`, against a true ATE of `r round(true_ate, 3)`. Of the `r sum(dat$A)` treated patients, `r sum(dat$A == 1 & dat$severity == 0 & dat$age <= 65)` were 65 or younger with low severity, so the linear outcome model learns the risk under treatment from them and extends that line to the older, sicker patients who were almost never treated.
 
 ### TMLE: clever covariate instability
 
@@ -427,15 +452,23 @@ dat_trimmed <- dat |>
 cat("Original sample:", nrow(dat), "\n")
 cat("After trimming: ", nrow(dat_trimmed),
     sprintf("(%.0f%% retained)\n", 100 * nrow(dat_trimmed) / nrow(dat)))
+
+# True ATE in the trimmed population: same propensity model, same cutoffs
+pop$ps_hat <- predict(ps_model, newdata = pop, type = "response")
+true_ate_trimmed <- mean(pop$true_rd[pop$ps_hat > 0.05 & pop$ps_hat < 0.95])
+cat("True ATE, full population:   ", round(true_ate, 3), "\n")
+cat("True ATE, trimmed population:", round(true_ate_trimmed, 3), "\n")
 ```
 
 You are now estimating the ATE for the sub-population with adequate
 support, not the full population. Say so clearly in the write-up.
 
+The change of question is large here. The patients who survive trimming all have low severity and are younger on average (mean age `r round(mean(dat_trimmed$age))` against `r round(mean(dat$age))`), and in them treatment has almost no effect: the true ATE in the trimmed population is `r round(true_ate_trimmed, 3)`, against `r round(true_ate, 3)` in the full population.
+
 ### Weight truncation with sensitivity analysis
 
 If trimming the population is not desirable, you can truncate (cap) the IPTW weights at
-a threshold. This introduces some bias but reduces variance [@cole2008ipw; @hernan2025whatif]. The trick is to try several
+a threshold. This introduces some bias, pulling the estimate toward the unweighted contrast, but reduces variance [@cole2008ipw; @hernan2025whatif]. The trick is to try several
 thresholds and watch how the estimate moves.
 
 ```{r}
@@ -464,7 +497,7 @@ results |>
 
 ```{r}
 #| label: fig-truncation-sensitivity
-#| fig-cap: "ATE estimate as a function of the propensity-score truncation threshold. A stable line indicates the estimate does not hinge on a handful of extreme weights; a steep slope flags a result driven by near-positivity violations."
+#| fig-cap: "IPTW estimate of the ATE (risk difference) as a function of the weight truncation threshold; the dashed line is the untruncated estimate. A stable line indicates the estimate does not hinge on a handful of extreme weights; a steep slope flags a result driven by near-positivity violations."
 #| code-fold: true
 # Visualize truncation sensitivity
 results_plot <- results |>
@@ -483,19 +516,19 @@ ggplot(results_plot, aes(x = threshold, y = ate_estimate)) +
     x = "Weight truncation threshold",
     y = "ATE estimate",
     title = "Truncation sensitivity analysis",
-    subtitle = "Stable estimates across thresholds suggest robust findings"
+    subtitle = NULL
   ) +
   theme_minimal()
 ```
 
-If the ATE estimate barely moves as you relax the truncation threshold, the result is not driven by extreme weights and positivity violations are not dominating. If the estimate swings wildly, the causal conclusion hangs on a few patients with near-zero propensity scores, and you should be cautious.
+If the ATE estimate barely moves as you relax the truncation threshold, the result is probably not driven by a few extreme weights, though a flat curve cannot reveal strata with no treated patients at all, where there is no large weight to cap. If the estimate swings wildly, the causal conclusion hangs on a few patients with near-zero propensity scores, and you should be cautious. In this example the estimate moves between `r round(min(results$ate_estimate), 3)` and `r round(max(results$ate_estimate), 3)` with no steady trend, so it is the second case. Every estimate on the curve is also negative, while the true ATE is `r round(true_ate, 3)`. Truncation trades variance for bias toward the unweighted contrast, so even a flat curve would not have meant a correct answer.
 
 ### Modified treatment policies (shift interventions)
 
 Instead of asking "What if everyone received treatment?", you can ask "What if
 everyone's probability of treatment were shifted slightly upward?" This sidesteps
 counterfactual scenarios that violate positivity. @sec-adherence-shift works through these in detail. For now, hold on to the idea: if the static intervention
-$\text{do}(A=1)$ creates positivity problems, a *stochastic* or *shift* intervention
+$\text{do}(A=1)$ (treat everyone) creates positivity problems, a *stochastic* or *shift* intervention
 may not.
 
 ### A remedies decision guide
@@ -504,9 +537,9 @@ The responses above are not a menu to pick from at random; the diagnosis points 
 
 | What the diagnostics show | Recommended response | Estimand consequence |
 |---|---|---|
-| A few extreme weights, estimate stable under truncation | Truncate and report a truncation sensitivity curve | Mild; the target is essentially unchanged |
+| A few extreme weights, estimate stable under truncation | Truncate and report a truncation sensitivity curve | None; the target stays the ATE, but the estimate is biased toward the unweighted contrast |
 | A region of covariate space with no overlap | Restrict to the overlap region | The target becomes the ATE in the overlap population |
-| The question is about the treated, and controls are sparse | Target the average treatment effect among the treated (ATT) rather than the ATE | The question narrows to the treated |
+| The question is about the treated, and treated patients are sparse but each has untreated counterparts | Target the average treatment effect among the treated (ATT) rather than the ATE | The question narrows to the treated |
 | A static "treat everyone" regime has no support | Switch to a stochastic or modified treatment policy (@sec-adherence-shift, @sec-applied-lmtp) | The target becomes a feasible, support-respecting intervention |
 | A longitudinal regime loses support across visits | Use a feasible shift rule rather than a fixed path | As above, defined visit by visit |
 
@@ -556,21 +589,25 @@ ess_treated   <- compute_ess(dat$ipw[dat$A == 1])
 ess_untreated <- compute_ess(dat$ipw[dat$A == 0])
 
 tibble(
-  group        = c("Treated", "Untreated", "Total"),
-  n_actual     = c(sum(dat$A == 1), sum(dat$A == 0), nrow(dat)),
-  ess          = c(ess_treated, ess_untreated, compute_ess(dat$ipw)),
+  group        = c("Treated", "Untreated"),
+  n_actual     = c(sum(dat$A == 1), sum(dat$A == 0)),
+  ess          = c(ess_treated, ess_untreated),
   pct_retained = round(100 * ess / n_actual, 1)
 ) |>
   knitr::kable(digits = 1, caption = "Effective sample size by treatment group")
 ```
+
+Compute the ESS within each arm, as this table and the data-support report both do. A single ESS pooled over both arms depends on how the weights are scaled. With unstabilized weights, the few huge treated weights drag the pooled number down; with stabilized weights, the many untreated weights near 1 prop it up. The two pooled numbers can be far apart, and neither shows what matters here: the `r sum(dat$A == 1)` treated patients count as only `r round(ess_treated, 1)` equally weighted ones. Multiplying every weight in an arm by the same constant leaves that arm's ESS unchanged, so stabilizing the weights does not change the per-arm numbers.
 
 ### Threshold guidance
 
 There is no universal cutoff. These rough rules of thumb are a starting point:
 
 - **ESS < 50% of actual sample size**: warning flag; inspect weights.
-- **ESS < 20% of actual sample size**: serious concern; consider trimming or population restriction.
+- **ESS < 20% of actual sample size**: serious concern; consider weight truncation or restricting the population to the overlap region.
 - **ESS far below n for one group but not the other**: asymmetric positivity, which often means one treatment direction has poor support.
+
+In the simulated data the treated arm's ESS is `r round(100 * ess_treated / sum(dat$A == 1), 1)`% of its size and the untreated arm's is `r round(100 * ess_untreated / sum(dat$A == 0), 1)`%, the asymmetric pattern of the third rule.
 
 ::: {.callout-important}
 ## ESS is a summary, not a diagnosis
@@ -584,11 +621,11 @@ and covariate-specific tables shown in @sec-diagnose.
 
 ## Running example: Antiretroviral therapy cohort {#sec-running-example}
 
-See the [Running Case Study](00-case-study.qmd) for the full data description. The HAART cohort gives a clear illustration of practical positivity violations. Clinicians initiate HAART based on declining CD4 counts, so patients with very low baseline CD4 are nearly always treated. The untreated group then has little or no representation in the low-CD4 region, the same pattern we diagnosed in the simulated example above.
+See the [Running Case Study](00-case-study.qmd) for the full data description. The HAART cohort lets us run the same check on the running example. Clinicians initiate HAART based on declining CD4 counts, so you might expect patients with very low baseline CD4 to be nearly always treated, which would leave the untreated group with little or no representation in the low-CD4 region. The overlap plot shows whether that happens here.
 
 ```{r}
 #| label: fig-ps-overlap-haart
-#| fig-cap: "Propensity score overlap for HAART initiation in the running cohort. Substantial overlap across initiators and non-initiators is what makes the confounding-by-indication adjustment credible; regions where one group is absent are where positivity is strained."
+#| fig-cap: "Estimated propensity scores for HAART initiation in the running cohort, by whether the patient ever started HAART during follow-up. The scores come from a logistic regression on age, sex, and the square root of baseline CD4 count."
 #| code-fold: true
 source("_data/load-haart-cohort.R")
 
@@ -617,15 +654,15 @@ ggplot(haart_baseline, aes(x = ps_hat, fill = factor(ever_haart))) +
   theme_minimal()
 ```
 
-The overlap plot shows that patients with low `cd4_sqrt_baseline` cluster near propensity scores of 1, because clinical guidelines make HAART initiation near-certain for severely immunocompromised patients. This is a practical (not structural) positivity violation: HAART is not literally required, but it is rarely withheld.
+In this cohort it does not. The estimated propensity scores run from `r round(min(haart_baseline$ps_hat), 2)` to `r round(max(haart_baseline$ps_hat), 2)`, and the two groups overlap across almost the whole range, so with these three covariates the cohort shows no sign of the pile-up near 0 or 1 that signals a practical positivity violation.
 
-Any causal estimate for those patients leans heavily on model extrapolation rather than observed counterfactual data. One option is to restrict the target population to the overlap region; another is to report effective sample sizes (@sec-ess), which quantify how much information these near-violations consume.
+Had low-CD4 patients been nearly always treated, any causal estimate for them would lean heavily on model extrapolation instead of on comparable untreated patients. One option would then be to restrict the target population to the overlap region; another would be to report effective sample sizes (@sec-ess), which quantify how much information these near-violations consume.
 
 ---
 
 ## Positivity in the longitudinal setting {#sec-longitudinal-positivity}
 
-In a longitudinal analysis the treatment decision repeats at every visit, and positivity must hold at each one. The danger is multiplicative. A treatment probability that is merely uncomfortable at a single visit becomes untenable once it is chained across many visits, because the longitudinal estimand depends on the product of the per-visit probabilities. A regime that asks a patient to have followed an increasingly unlikely treatment path can end up with almost no support, even when each single step looked acceptable.
+In a longitudinal analysis the treatment decision repeats at every visit, and positivity must hold at each one. The danger is multiplicative. A treatment probability that is merely uncomfortable at a single visit becomes untenable once it is chained across many visits, because the probability of following the regime through every visit is the product of the per-visit probabilities. A regime that asks a patient to have followed an increasingly unlikely treatment path can end up with almost no support, even when each single step looked acceptable.
 
 The diagnostic mirrors the point-treatment one, but you compute it visit by visit, and the cumulative product is the quantity to watch.
 
@@ -648,7 +685,7 @@ data.frame(
 )
 ```
 
-Each visit on its own looks tolerable, but the cumulative probability grows a long tail near zero, and the inverse of that cumulative probability is the weight a longitudinal IPTW analysis would carry. TMLE-based longitudinal estimators (@sec-illustrated-ltmle) avoid forming explicit weight products, but they inherit the same support limitation: the contrast still rests on person-histories that barely occur. The visit-by-visit treatment-probability and effective-sample-size diagnostic in @sec-applied-lmtp is the applied version of this check. When the cumulative support is thin, the static regime is the wrong target, and a modified treatment policy that shifts treatment by a feasible amount (@sec-adherence-shift) restores support.
+Each visit on its own looks tolerable, but the cumulative probability grows a long tail near zero, and the inverse of that cumulative probability is the weight a longitudinal IPTW analysis would carry. TMLE-based longitudinal estimators (@sec-illustrated-ltmle) use the same cumulative product in their clever covariates, so they inherit the same support limitation: the contrast still rests on person-histories that barely occur. The visit-by-visit treatment-probability and effective-sample-size diagnostic in @sec-applied-lmtp is the applied version of this check. When the cumulative support is thin, the static regime is the wrong target, and a modified treatment policy that shifts treatment by a feasible amount (@sec-adherence-shift) restores support.
 
 ---
 

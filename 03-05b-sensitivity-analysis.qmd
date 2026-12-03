@@ -9,7 +9,7 @@ format: html
 
 ::: {.callout-tip}
 ## If you only read one thing
-A diagnostic tells you something is wrong. Sensitivity analysis tells you how much it would have to be wrong to change your conclusion, and that is the number a reviewer actually wants. Report how strong an unmeasured confounder would need to be, not whether one might exist. When the answer is "not very strong at all", the better move is usually to change the estimand instead of defending the estimate.
+A diagnostic tells you something is wrong. Sensitivity analysis tells you how much it would have to be wrong to change your conclusion, and that is the number a reviewer actually wants. Report how strong an unmeasured confounder would need to be, not whether one might exist. When the answer is "not very strong at all", say so and look for better confounder data, a different design, or bounds. Changing the estimand is the better move when the data cannot support the question (thin overlap, say), not when a confounder is missing.
 :::
 
 @sec-advanced-diagnostics is about detection: propensity scores piling up at zero, a Super Learner that put all its weight on the intercept, an influence curve with three observations driving the point estimate. Those checks can be run and reported, and they either pass or they do not.
@@ -32,21 +32,21 @@ This chapter is about the assumptions no diagnostic can check. Exchangeability i
 
 Because exchangeability cannot be verified from observed data, sensitivity analysis is how we assess how robust a causal conclusion is to potential violations. The question is simple to state: how strong would unmeasured confounding need to be to explain away the observed effect, or to change the conclusion in a meaningful way?
 
-**E-values.** The E-value, introduced by VanderWeele and Ding [@vanderweele2017evalue], summarizes how strong an unmeasured confounder would have to be to explain away an observed effect. It is the minimum strength of association, on the risk ratio scale, that a confounder $U$ would need with both the treatment $A$ and the outcome $Y$, conditional on the measured covariates $W$, to fully explain away the observed treatment-outcome association. For an observed risk ratio $\text{RR}$, the E-value is defined as:
+The E-value, introduced by VanderWeele and Ding [@vanderweele2017evalue], summarizes how strong an unmeasured confounder would have to be to explain away an observed effect. It is the minimum strength of association, on the risk ratio scale, that a confounder $U$ would need with both the treatment $A$ and the outcome $Y$, conditional on the measured covariates $W$, to fully explain away the observed treatment-outcome association. For an observed risk ratio $\text{RR}$, the E-value is defined as:
 
 $$
 E\text{-value} = \text{RR} + \sqrt{\text{RR} \times (\text{RR} - 1)}
 $$
 
-An E-value of 3.5 means that an unmeasured confounder would need to be associated with at least a 3.5-fold increase in both the probability of treatment and the probability of the outcome, over and above the measured covariates, to pull the observed effect to the null. Compute the E-value for the confidence interval limit closest to the null as well, and you get a measure of how robust the statistical significance is, not just the point estimate, to unmeasured confounding.
+An E-value of 3.5 means that an unmeasured confounder would need to be at least 3.5 times as common among treated as among untreated patients, and to raise the probability of the outcome at least 3.5-fold, over and above the measured covariates, to pull the observed effect to the null. Compute the E-value for the confidence interval limit closest to the null as well, and you get a measure of how robust the statistical significance is, not just the point estimate, to unmeasured confounding.
 
 E-values come with limitations the analyst should state plainly. They rest on the bounding factor of Ding and VanderWeele [@ding2016sensitivity], which bounds the bias without assumptions about the confounder's form, so they give a worst-case bound, not a point estimate of the bias. When several confounders are missing, $U$ stands for all of them at once, and the E-value describes their joint association, which is harder to reason about than any single variable's. E-values also require the effect on the risk ratio scale, which may mean transforming from another scale. When the estimate is on the risk difference scale (as this handbook recommends), convert it to a risk ratio first: given a risk difference $\text{RD}$ and a baseline risk $p_0$ under control, compute $\text{RR} \approx 1 + \text{RD}/p_0$, then apply the E-value formula to this RR.
 
-**Quantitative bias analysis.** Quantitative bias analysis (QBA) is a more flexible framework. It models the potential bias directly as a function of parameters that describe the unmeasured confounder. The analyst fixes a set of bias parameters, typically the prevalence of the unmeasured confounder $U$ in the exposed and unexposed groups together with the association between $U$ and the outcome, then computes the bias-adjusted estimate under each combination of values. Probabilistic QBA goes a step further and places prior distributions over the bias parameters to reflect uncertainty about the unmeasured confounding structure. The R packages `episensr` and `causalsens` implement QBA.
+Quantitative bias analysis (QBA) is a more flexible framework. It models the potential bias directly as a function of parameters that describe the unmeasured confounder. The analyst fixes a set of bias parameters, typically the prevalence of the unmeasured confounder $U$ in the exposed and unexposed groups together with the association between $U$ and the outcome, then computes the bias-adjusted estimate under each combination of values. Probabilistic QBA goes a step further and places prior distributions over the bias parameters to reflect uncertainty about the unmeasured confounding structure. The R packages `episensr` and `causalsens` implement QBA.
 
 The worked implementations below use a simulated pharmacoepidemiology example.
 
-**Two kinds of uncertainty.** Every causal estimate from observational data carries two distinct types of uncertainty:
+Every causal estimate from observational data carries two distinct types of uncertainty:
 
 | Type | Source | Addressed by |
 |------|--------|-------------|
@@ -55,7 +55,7 @@ The worked implementations below use a simulated pharmacoepidemiology example.
 
 A confidence interval that excludes zero tells you the estimate is unlikely to be due to chance, *given that the identification assumptions hold*. Sensitivity analysis asks the other question: how badly would those assumptions need to be violated to change the conclusion? Every observational causal analysis should include at least one formal sensitivity analysis.
 
-**A simulated pharmacoepidemiology example.** The code below generates a running example used throughout this section. An unmeasured confounder (`frailty`) affects both treatment and outcome, and we pretend it is unavailable.
+The code below generates the running example for this section, a simulated pharmacoepidemiology cohort. An unmeasured confounder (`frailty`) affects both treatment and outcome, and we pretend it is unavailable.
 
 ```{r}
 #| code-fold: true
@@ -97,7 +97,7 @@ naive_ate_sa <- mean(p1_sa - p0_sa)
 cat("Estimated ATE (ignoring frailty):", round(naive_ate_sa, 4), "\n")
 ```
 
-**Computing the E-value.** The `e_value()` function below converts a risk ratio to the corresponding E-value and applies to both the point estimate and the confidence limit closest to the null.
+The `e_value()` function below converts a risk ratio to the corresponding E-value and applies to both the point estimate and the confidence limit closest to the null, as long as the interval excludes 1 (when it includes 1, the E-value for the interval is 1, which the function does not return). Here we compute it for the point estimate only.
 
 ```{r}
 # Convert risk difference to approximate risk ratio for E-value
@@ -137,7 +137,7 @@ E-values are a useful screening tool, but they have important limitations:
 - E-values cannot replace subject-matter reasoning about what confounders might be missing.
 :::
 
-**Quantitative bias analysis, worked through.** Suppose frailty (binary) is the unmeasured confounder. For illustration, we hypothesize that frail patients are 15 percentage points more likely to receive treatment ($p_1 - p_0 = 0.15$) and that frailty raises the risk of the outcome by 8 percentage points ($\gamma = 0.08$).
+To work through a quantitative bias analysis, suppose frailty is the unmeasured confounder, treated here as binary (frail or not) although the simulation draws it as a continuous score. For illustration, we hypothesize that frailty is 15 percentage points more common among treated than untreated patients ($p_1 - p_0 = 0.15$) and that frailty raises the risk of the outcome by 8 percentage points ($\gamma = 0.08$).
 
 ```{r}
 # Simple bias formula: Bias ≈ gamma * (p1 - p0)
@@ -157,7 +157,7 @@ The exact confounder parameters are unknown, so vary them over a plausible range
 
 ```{r}
 #| label: fig-bias-contour
-#| fig-cap: "Bias-corrected ATE across a grid of unmeasured-confounder assumptions. The red contour marks the combinations of confounder-outcome effect and confounder-prevalence difference that would pull the corrected ATE to zero. A finding is robust when the plausible region sits well away from that line."
+#| fig-cap: "Bias-corrected ATE across a grid of unmeasured-confounder assumptions. The red contour marks the combinations of confounder-outcome effect and confounder-prevalence difference that would pull the corrected ATE to zero. The corrected ATE is the observed ATE in the simulated cohort of 3,000 patients minus the assumed bias, the confounder-outcome effect times the prevalence difference."
 #| code-fold: true
 # Grid of bias parameters
 bias_grid_sa <- expand_grid(
@@ -174,23 +174,21 @@ ggplot(bias_grid_sa, aes(x = delta_p, y = gamma, fill = corrected)) +
   geom_tile() +
   geom_contour(aes(z = corrected), breaks = 0, color = "red", linewidth = 1) +
   scale_fill_gradient2(low = "steelblue", mid = "white", high = "tomato",
-                       midpoint = 0, name = "Corrected\nATE") +
+                       midpoint = 0, name = "Bias-corrected ATE\n(risk difference)") +
   labs(
     x = "Difference in confounder prevalence (treated vs. untreated)",
-    y = "Effect of confounder on outcome (risk difference)",
-    title = "Bias-corrected ATE under different confounder assumptions",
-    subtitle = "Red line: where corrected ATE = 0 (finding explained away)"
+    y = "Effect of confounder on outcome (risk difference)"
   ) +
   theme_minimal()
 ```
 
-The red contour line shows combinations of confounder strength that would reduce the corrected ATE to zero. If most plausible combinations fall below and to the left of this line, the finding is reasonably robust.
+The red contour line in @fig-bias-contour shows combinations of confounder strength that would reduce the corrected ATE to zero. If most plausible combinations fall below and to the left of this line, the finding is reasonably robust.
 
-**Truncation sensitivity in code.** The code below varies the propensity score truncation threshold and computes the IPTW ATE at each level, returning both a numeric table and a plot.
+The code below varies the propensity score truncation threshold and computes the IPTW ATE at each level, returning both a numeric table and a plot (@fig-truncation-sens).
 
 ```{r}
 #| label: fig-truncation-sens
-#| fig-cap: "IPTW ATE estimate as a function of the propensity-score truncation threshold. A flat line indicates the estimate does not hinge on extreme weights; a steep slope signals fragility driven by near-violations of positivity."
+#| fig-cap: "IPTW ATE estimate as a function of the propensity-score truncation threshold. Estimated propensity scores, from a logistic model of treatment on age, cardiovascular disease, and statin use in the simulated cohort of 3,000 patients, are bounded to the interval from the threshold to one minus the threshold; the dashed line marks zero."
 #| code-fold: true
 ps_sa_hat <- predict(ps_sa, type = "response")
 truncation_levels_sa <- c(0.01, 0.025, 0.05, 0.10, 0.15)
@@ -212,14 +210,12 @@ ggplot(iptw_results_sa, aes(x = truncation, y = ate)) +
   geom_hline(yintercept = 0, linetype = "dashed", color = "gray60") +
   labs(
     x = "Propensity score truncation threshold",
-    y = "IPTW ATE estimate",
-    title = "Truncation sensitivity: how does the estimate change?",
-    subtitle = "Stable estimates across thresholds suggest adequate positivity"
+    y = "IPTW ATE (risk difference)"
   ) +
   theme_minimal()
 ```
 
-**Negative controls in code.** The following code estimates the "effect" of treatment on a negative control outcome (one that treatment cannot causally affect). A statistically meaningful non-null estimate is evidence of residual bias.
+The following code estimates the "effect" of treatment on a negative control outcome (one that treatment cannot causally affect). A statistically meaningful non-null estimate is evidence of residual bias.
 
 ```{r}
 set.seed(2026)
@@ -242,17 +238,17 @@ cat("Estimated effect on negative control:", round(nc_effect_sa, 4), "\n")
 cat("(Should be ~0 if confounding is controlled)\n")
 ```
 
-A substantially non-null result on the negative control outcome is empirical evidence that unmeasured confounding (here, frailty) is biasing the analysis.
+A substantially non-null result on the negative control outcome is empirical evidence of residual bias, such as unmeasured confounding. The reverse does not hold: here the estimate is close to zero even though frailty confounds this cohort by design, so a near-null negative control is weak evidence that confounding is controlled.
 
-**Missing data and measurement error.** Two further threats sit alongside unmeasured confounding, and an analysis that ignores them can be precise and still wrong. Both deserve a sentence in the limitations of any real-world-evidence study, and both can be probed with tools already in this section.
+Missing data and measurement error are two further threats that sit alongside unmeasured confounding, and an analysis that ignores them can be precise and still wrong. Both deserve a sentence in the limitations of any real-world-evidence study, and both can be probed with tools already in this section.
 
-Measurement error means a variable is recorded imperfectly: an exposure inferred from pharmacy fills instead of actual ingestion, an outcome captured only when it triggers a claim, a confounder such as smoking abstracted from incomplete notes. Mismeasuring the outcome or the exposure threatens the consistency assumption. Mismeasuring a confounder leaves residual confounding even when that confounder is nominally adjusted for, because adjustment can only remove the part of the confounding the recorded version captures. When the error is unrelated to the other variables (nondifferential) it often, though not always, biases the effect toward the null; when it is related to them (differential, say an outcome ascertained more completely in treated patients) it can bias in either direction. The quantitative bias analysis introduced above extends directly to misclassification: posit a sensitivity and specificity for the mismeasured variable, ideally from a validation substudy, and propagate the implied bias (@sec-missing-data works through both cases).
+Measurement error means a variable is recorded imperfectly: an exposure inferred from pharmacy fills instead of actual ingestion, an outcome captured only when it triggers a claim, a confounder such as smoking abstracted from incomplete notes. Mismeasuring the outcome or the exposure threatens the consistency assumption. Mismeasuring a confounder leaves residual confounding even when that confounder is nominally adjusted for, because adjustment can only remove the part of the confounding the recorded version captures. When the error is unrelated to the other variables (nondifferential) it often biases the effect toward the null; when it is related to them (differential, say an outcome ascertained more completely in treated patients) it can bias in either direction. The quantitative bias analysis introduced above extends directly to misclassification: posit a sensitivity and specificity for the mismeasured variable, ideally from a validation substudy, and propagate the implied bias (@sec-missing-data works through both cases).
 
-Missing data is the second threat. A complete-case analysis that drops patients with a missing covariate or outcome is unbiased only when data are missing completely at random, which is rarely credible. When missingness depends on measured variables, multiple imputation or inverse-probability-of-missingness weighting recovers an unbiased estimate under that weaker assumption, and the weighting approach reuses the same machinery as the censoring weights for informative dropout (@sec-tte-competing). When missingness depends on unmeasured variables, no method repairs it from the data alone, and the defensible response is a sensitivity analysis across plausible missingness mechanisms. @sec-missing-data treats imputation and missingness weighting in full; whatever the method, every applied analysis should state how missing data were handled and what assumption that handling relies on.
+Missing data is the second threat. A complete-case analysis that drops patients with a missing covariate or outcome is unbiased when the probability of being complete does not depend on the outcome given the variables in the analysis model, a narrower condition than it sounds. When missingness depends only on measured variables, multiple imputation or inverse-probability-of-missingness weighting can recover an unbiased estimate if the imputation or missingness model is correct, and the weighting approach reuses the same machinery as the censoring weights for informative dropout (@sec-tte-competing). When missingness depends on unmeasured variables, no method repairs it from the data alone, and the defensible response is a sensitivity analysis across plausible missingness mechanisms. @sec-missing-data treats imputation and missingness weighting in full; whatever the method, every applied analysis should state how missing data were handled and what assumption that handling relies on.
 
 ## Sensitivity analysis frameworks {#sec-sensitivity}
 
-Sensitivity analysis quantifies how conclusions change when assumptions are relaxed. The previous section and the negative controls of @sec-exchangeability dealt with exchangeability, but the scope reaches well past unmeasured confounding. This section builds a framework that covers sensitivity to all three identification assumptions, sensitivity to nuisance estimation choices, and the distinction between statistical and causal uncertainty.
+Sensitivity analysis quantifies how conclusions change when assumptions are relaxed. The previous section and the negative controls of @sec-exchangeability dealt with exchangeability, but the scope reaches well past unmeasured confounding. This section builds a framework that covers sensitivity to exchangeability and positivity, selection bias, sensitivity to nuisance estimation choices, and the distinction between statistical and causal uncertainty.
 
 ### Bias function sensitivity analysis
 
@@ -262,13 +258,13 @@ $$
 \text{Bias}_{\max}(\gamma_A, \gamma_Y) = \log\!\left(\frac{\gamma_A \, \gamma_Y}{\gamma_A + \gamma_Y - 1}\right)
 $$
 
-where $\gamma_A$ is the maximum ratio by which the prevalence of the unmeasured confounder $U$ differs between treatment groups, and $\gamma_Y$ is the maximum risk ratio relating $U$ to the outcome. Neither parameter can be estimated from the observed data. A sensitivity analysis fixes plausible values for the pair and evaluates the bias, and the bias-corrected estimate, across a range of parameter values.
+where $\gamma_A$ is the maximum ratio by which the prevalence of the unmeasured confounder $U$ differs between treatment groups, and $\gamma_Y$ is the maximum risk ratio relating $U$ to the outcome. Neither parameter can be estimated from the observed data. A sensitivity analysis fixes plausible values for the pair and computes the maximum bias, and the bound on the effect that it implies, across a range of parameter values.
 
-The bounding-factor framework generalizes the E-value approach, which returns a single summary number, by producing a full surface of bias-adjusted estimates. For each pair of sensitivity parameters $(\gamma_A, \gamma_Y)$ describing the strength of $U$'s association with treatment and outcome, compute the bias-adjusted estimate $\hat{\psi}_{\text{adj}}(\gamma_A, \gamma_Y) = \hat{\psi} - \text{Bias}_{\max}(\gamma_A, \gamma_Y)$. Display the result as a contour plot (@fig-confounding-bias-contour) showing which parameter combinations would change the conclusion, shifting the adjusted estimate to zero or flipping the sign of the effect.
+The bounding-factor framework generalizes the E-value approach, which returns a single summary number, by producing a full surface of worst-case bounds. For each pair of sensitivity parameters $(\gamma_A, \gamma_Y)$ describing the strength of $U$'s association with treatment and outcome, compute the bias-adjusted bound $\hat{\psi}_{\text{adj}}(\gamma_A, \gamma_Y) = \hat{\psi} - \text{Bias}_{\max}(\gamma_A, \gamma_Y)$, the smallest causal log risk ratio that confounding of that strength allows. Display the result as a contour plot (@fig-confounding-bias-contour) showing which parameter combinations would change the conclusion, shifting the bound to zero or flipping its sign.
 
 ```{r}
 #| label: fig-confounding-bias-contour
-#| fig-cap: "Bias-adjusted estimate contours across the sensitivity parameters $\\gamma_A$ (confounder-treatment risk ratio) and $\\gamma_Y$ (confounder-outcome risk ratio). Contours trace where the adjusted estimate crosses the null; parameter combinations beyond the null contour would fully explain away the observed effect."
+#| fig-cap: "Contours of the bias-adjusted bound (the observed log risk ratio minus the maximum bias) across the sensitivity parameters $\\gamma_A$ (confounder-treatment risk ratio) and $\\gamma_Y$ (confounder-outcome risk ratio). The 0 contour marks where the bound reaches the null, and combinations beyond it could fully explain away the observed effect; dashed lines mark risk ratios of 1."
 #| code-fold: true
 ## Bias function sensitivity analysis
 ## Contour plot of bias-adjusted estimates
@@ -287,7 +283,6 @@ bias_matrix <- outer(gamma_A_grid, gamma_Y_grid, function(gA, gY) {
 contour(gamma_A_grid, gamma_Y_grid, bias_matrix,
         xlab = expression(gamma[A] ~ "(confounder-treatment RR)"),
         ylab = expression(gamma[Y] ~ "(confounder-outcome RR)"),
-        main = "Bias-Adjusted Estimate Contours",
         levels = c(-0.1, 0, 0.05, 0.10, 0.15))
 abline(h = 1, v = 1, lty = 2, col = "gray50")
 
@@ -307,7 +302,7 @@ Read the contour plot by asking whether any plausible combination of $(\gamma_A,
 
 ### Partial identification and bounding approaches
 
-When the identification assumptions are known to fail, or when the analyst is unwilling to assume they hold, partial identification offers an alternative: bounds on the causal effect under minimal assumptions. Where point identification returns a single number for the causal parameter, partial identification returns an interval, the identified set, that contains the true parameter under the maintained assumptions.
+When the identification assumptions are known to fail, or when the analyst is unwilling to assume they hold, partial identification gives an alternative: bounds on the causal effect under minimal assumptions. Where point identification returns a single number for the causal parameter, partial identification returns an interval, the identified set, that contains the true parameter under the maintained assumptions.
 
 The most general bounds, due to Manski [@manski1990bounds], assume only that the outcome is bounded and that the observed data distribution is known. For a binary outcome $Y \in \{0, 1\}$ and binary treatment $A \in \{0, 1\}$, the Manski bounds on the ATE are:
 
@@ -357,7 +352,7 @@ When the selection mechanism depends on the outcome (sicker patients more likely
 
 @sec-weight-truncation introduced truncation as a response to practical positivity violations and described a truncation sensitivity analysis that reports the causal estimate across a range of thresholds. This section promotes truncation sensitivity to a formal part of the sensitivity analysis framework, on par with sensitivity to unmeasured confounding.
 
-The reason for treating it as a formal sensitivity analysis is that truncation changes the estimand. When propensity scores are clipped to $[\delta, 1-\delta]$, the estimate targets the ATE for a modified population in which the most extreme covariate profiles have been pulled in. The difference between the truncated and untruncated estimates measures how much the extreme-weight observations contribute to the full-population ATE. When that contribution is large, the full-population ATE leans heavily on extrapolation into poorly supported regions, and the truncation sensitivity analysis makes the dependence explicit.
+The reason for treating it as a formal sensitivity analysis is that truncation trades variance for bias. When propensity scores are clipped to $[\delta, 1-\delta]$, every patient stays in the analysis and the target is still the ATE for the full population, but the capped weights no longer fully balance the measured confounders, which for IPTW pulls the estimate toward the unweighted contrast; trimming, which drops patients, is what changes the target population. The difference between the truncated and untruncated estimates measures how much the extreme-weight observations contribute to the full-population ATE. When that contribution is large, the full-population ATE leans heavily on extrapolation into poorly supported regions, and the truncation sensitivity analysis makes the dependence explicit.
 
 A principled approach reports the full curve of estimates as a function of $\delta$ rather than a single estimate at a chosen threshold. The curve shows the stability of the estimate: flat means the estimate is insensitive to the extreme-weight observations, while a steep rise or fall means strong sensitivity. Present this curve alongside the E-value and other sensitivity analyses to give a full picture of the finding's robustness.
 
@@ -451,7 +446,7 @@ bind_rows(lib_results_sa)
 
 A confidence interval captures statistical uncertainty: the variability of the estimate due to sampling a finite number of observations from a fixed population. It answers the question, "If we repeated this study with new data from the same population, how much would the estimate vary?" Statistical uncertainty decreases with sample size and approaches zero as $n \to \infty$.
 
-Causal uncertainty, by contrast, reflects the analyst's inability to verify the identification assumptions from observed data. Even with an infinitely large sample, the causal interpretation of the estimate rests on assumptions (exchangeability, positivity, consistency) that cannot be checked empirically. Causal uncertainty is captured not by confidence intervals but by sensitivity analyses: E-values, quantitative bias analysis, truncation sensitivity, and partial identification bounds.
+Causal uncertainty, by contrast, reflects the analyst's inability to verify the identification assumptions from observed data. Even with an infinitely large sample, the causal interpretation of the estimate rests on exchangeability and consistency, which cannot be checked empirically, and on positivity, which the data can check. Causal uncertainty is captured not by confidence intervals but by sensitivity analyses: E-values, quantitative bias analysis, truncation sensitivity, and partial identification bounds.
 
 The distinction between the two matters for transparent reporting. A 95\% confidence interval of $(0.10, 0.30)$ says the statistical estimand is estimated with reasonable precision. It says nothing about whether the statistical estimand equals the causal parameter. A sensitivity analysis showing that an unmeasured confounder with associations of magnitude 2.5 would explain the estimate away answers a different, complementary question.
 
@@ -463,7 +458,7 @@ This format makes explicit which aspects of the conclusion are supported by the 
 
 ## Simulation-based design diagnostics {#sec-simulation}
 
-Design diagnostics are conducted before the outcome data are analyzed, or ideally before they are accessed at all, using the treatment and covariate data to assess whether the planned analysis can credibly estimate the target causal parameter. This section develops a framework for simulation-based design diagnostics. It addresses a real limitation of the diagnostics in @sec-advanced-diagnostics: most of them are computed after the analysis is complete, so they cannot tell you whether the analysis should have been attempted at all. Design diagnostics fill the gap with prospective evidence about estimator performance under plausible conditions.
+Design diagnostics are conducted before the outcome data are analyzed, or ideally before they are accessed at all, using the treatment and covariate data to assess whether the planned analysis can credibly estimate the target causal parameter. This section develops a framework for simulation-based design diagnostics. It responds to a real limitation of the diagnostics in @sec-advanced-diagnostics: most of them are computed after the analysis is complete, so they cannot tell you whether the analysis should have been attempted at all. Design diagnostics fill the gap with prospective evidence about estimator performance under plausible conditions.
 
 Use the observed covariate and treatment data to calibrate a family of data-generating processes (DGPs) that are consistent with what is known about the study design. Each DGP specifies a plausible outcome-generating mechanism. Draw many simulated datasets from each DGP, apply the planned estimator to each, and evaluate the resulting bias, variance, coverage, and power. Strong performance across a range of plausible DGPs is reason to trust the planned analysis. Poor performance gives you the chance to modify the estimand, the estimator, or the study design before committing.
 
@@ -572,7 +567,7 @@ One especially important class of DGPs is calibrated to prior studies or domain 
 
 Support stress testing systematically dials up the severity of positivity violations in the simulated data to find the threshold at which estimator performance breaks down. It works by modifying the treatment mechanism to produce progressively more extreme propensity scores while holding the outcome model fixed.
 
-The simplest lever is the coefficient on a strong confounder in the propensity score model. If the true treatment model is $\text{logit}(P(A=1 \mid W)) = \alpha_0 + \alpha_1 W_1$, the stress test evaluates estimator performance as $\alpha_1$ moves from its observed value (which reproduces the observed propensity score distribution) to larger values (which sharpen the propensity scores and worsen the positivity violations). The resulting performance curve shows how bias, RMSE, and coverage degrade as the violations intensify, and it marks the level at which the estimator becomes unreliable.
+The simplest lever is the coefficient on a strong confounder in the propensity score model. If the true treatment model is $\text{logit}(P(A=1 \mid W)) = \alpha_0 + \alpha_1 W_1$, the stress test tracks estimator performance as $\alpha_1$ moves from its observed value (which reproduces the observed propensity score distribution) to larger values (which sharpen the propensity scores and worsen the positivity violations). The resulting performance curve shows how bias, RMSE, and coverage degrade as the violations intensify, and it marks the level at which the estimator becomes unreliable.
 
 ```{r}
 #| eval: false
@@ -627,25 +622,25 @@ cat("\nIdentify the stress level at which coverage drops below 0.90\n")
 cat("and relate this to the observed propensity score distribution.\n")
 ```
 
-The main output of the stress test is a "reliability frontier": the level of positivity violation beyond which the estimator's performance is no longer acceptable. If the observed propensity score distribution sits inside the reliable region, that is reassuring. If it sits outside, you know before seeing any results that the planned analysis is likely to produce unreliable estimates, and you can change the estimand or the estimation strategy.
+The main output of the stress test is the level of positivity violation beyond which the estimator's performance is no longer acceptable. If the observed propensity score distribution sits inside the reliable region, that is reassuring. If it sits outside, you know before seeing any results that the planned analysis is likely to produce unreliable estimates, and you can change the estimand or the estimation strategy.
 
 ### Sample size diagnostics under TMLE
 
-Traditional sample size calculations for treatment effect estimation assume parametric models. They compute the sample size needed for a desired power at a specified significance level, usually from the formula $n = (z_{\alpha/2} + z_{\beta})^2 \sigma^2 / \delta^2$, where $\sigma^2$ is the outcome variance and $\delta$ is the minimum detectable effect size. For semiparametric estimators like TMLE this formula can fall short in two ways. The variance of the TMLE estimator depends on the quality of the nuisance function estimates, which itself depends on the sample size, a circularity the simple formula ignores. And the efficiency of TMLE relative to simpler estimators depends on the data-generating process in ways that cannot be known a priori.
+Traditional sample size calculations for treatment effect estimation assume parametric models. They compute the sample size needed for a desired power at a specified significance level, usually from the formula $n = (z_{\alpha/2} + z_{\beta})^2 \sigma^2 / \delta^2$, where $\sigma^2$ is the variance of the estimator's influence curve (four times the outcome variance for a difference in means between two equal arms) and $\delta$ is the minimum detectable effect size. For semiparametric estimators like TMLE this formula can fall short in two ways. The variance of the TMLE estimator depends on the quality of the nuisance function estimates, which itself depends on the sample size, a circularity the simple formula ignores. And the efficiency of TMLE relative to simpler estimators depends on the data-generating process in ways that cannot be known a priori.
 
 Simulation-based sample size diagnostics handle both problems. Specify a target effect size and a family of plausible DGPs, run the planned analysis across a range of sample sizes ($n = 100, 200, 500, 1000, 2000$, for example), and record power, bias, and coverage at each. The resulting power curve gives the minimum sample size that reaches the desired power, accounting for the specific properties of TMLE and the characteristics of the data at hand.
 
-The simulation-based approach also shows whether the TMLE-specific variance differs substantially from the parametric variance. If the Super Learner reaches near-parametric rates of nuisance estimation, the TMLE variance sits close to the semiparametric efficiency bound, and the sample size requirement resembles the parametric calculation. If the nuisance estimation is less efficient (because the data-generating process is complex and the Super Learner library is limited), the TMLE variance is larger, and a correspondingly larger sample is needed.
+The simulation-based approach also shows whether the TMLE-specific variance differs substantially from the parametric variance. If the Super Learner estimates both nuisance functions consistently and the product of their errors shrinks faster than one over the square root of the sample size, the TMLE variance sits close to the semiparametric efficiency bound, and the sample size requirement resembles the parametric calculation. If the nuisance estimation is slower (because the data-generating process is complex and the Super Learner library is limited), the estimate can carry a bias that shrinks more slowly than its standard error, so confidence intervals can undercover even in large samples, a problem the parametric formula cannot reveal.
 
 ### Regulatory relevance of design diagnostics {#sec-regulatory-relevance}
 
-Design diagnostics are especially relevant for regulatory submissions involving real-world evidence (RWE), where the credibility of the analysis must be established before the results are known. The US Food and Drug Administration (FDA), the European Medicines Agency (EMA), and other agencies have increasingly stressed pre-specified analysis plans and design assessments for observational studies meant to support regulatory decisions.
+Design diagnostics are especially relevant for regulatory submissions that use real-world evidence (RWE), where the credibility of the analysis must be established before the results are known. The US Food and Drug Administration (FDA), the European Medicines Agency (EMA), and other agencies have increasingly stressed pre-specified analysis plans and design assessments for observational studies meant to support regulatory decisions.
 
 The ICH E9(R1) framework for estimands in clinical trials (@sec-estimand) was developed for randomized experiments, but its conceptual foundation applies equally to observational studies. It requires the estimand to be specified before the analysis and the analysis plan to spell out how intercurrent events, missing data, and other complications will be handled. Design diagnostics extend the framework by supplying empirical evidence that the planned estimand and estimator fit the study data.
 
 A design diagnostic report suitable for regulatory submission should include:
 
-1. a description of the treatment mechanism model and the observed propensity score distribution, demonstrating that positivity is adequate;
+1. a description of the treatment mechanism model and the observed propensity score distribution, showing that positivity is adequate;
 2. a simulation study showing that the planned estimator achieves acceptable bias, coverage, and power under a range of plausible DGPs;
 3. a stress test showing the level of positivity violation at which estimator performance degrades;
 4. a pre-specified adaptation plan describing how the analysis will be modified if the diagnostics reveal problems.
@@ -678,9 +673,9 @@ The most important conceptual distinction in this section separates changing the
 
 Changing the estimator means picking a different algorithm to target the same statistical quantity. Switching from IPTW to TMLE changes the procedure but not the estimand: both target $E_W[E[Y \mid A=1, W] - E[Y \mid A=0, W]]$, the marginal average treatment effect. If the trouble is that the data do not support this estimand, because positivity fails in certain regions of the covariate space, changing the estimator does not fix it. TMLE may ease the symptoms, producing a more stable point estimate through the targeting step, but the underlying problem persists: the counterfactual contrast is not identified in parts of the population. The result can look better (smaller standard errors, no extreme weights) without being better (the estimate is no more credible as a causal quantity).
 
-Changing the estimand means modifying the causal question itself so that the new question is one the data can answer. Restricting the target population to the overlap region changes the question from "what is the effect for everyone?" to "what is the effect for those who could plausibly receive either treatment?" This is a real resolution: the new estimand is identified, positivity holds for the restricted population, and the resulting estimate has a clear causal interpretation.
+Changing the estimand means modifying the causal question itself so that the new question is one the data can answer. Restricting the target population to the overlap region changes the question from "what is the effect for everyone?" to "what is the effect for those who could plausibly receive either treatment?" This is a real resolution of the positivity problem: positivity holds for the restricted population, so the new estimand is identified under the same exchangeability and consistency assumptions as before, and the resulting estimate has a clear causal interpretation.
 
-Always consider first whether the diagnostic failure can be resolved by changing the estimand, rather than reaching for technical fixes (truncation, stabilization, alternative estimators) that paper over the underlying problem. Technical fixes have their place when the violations are mild and the resulting bias is small next to the statistical uncertainty, but they should not be the default response to an identification failure.
+Always consider first whether the diagnostic failure can be resolved by changing the estimand, rather than reaching for technical fixes (truncation, alternative estimators) that paper over the underlying problem. Technical fixes have their place when the violations are mild and the resulting bias is small next to the statistical uncertainty, but they should not be the default response to an identification failure.
 
 ### Decision framework for estimand adaptation
 
@@ -690,7 +685,7 @@ The following decision framework maps specific diagnostic findings to specific a
 
 If the propensity score diagnostics (@sec-positivity-diagnostics) show that a nontrivial fraction of the target population has propensity scores near zero or one, consider restricting the target population to the overlap region, the set of individuals with $\delta \leq \hat{g}(1 \mid W_i) \leq 1 - \delta$ for a pre-specified threshold $\delta$. The resulting estimand is the ATE for the overlap population, a different and more modest causal quantity than the full-population ATE, but one that is identified and estimable.
 
-The choice of $\delta$ is a bias-variance tradeoff. A more aggressive restriction (larger $\delta$) buys a more stable estimate but targets a smaller and potentially less generalizable population. Report results for several values of $\delta$ and check how sensitive the estimate and its interpretation are to the choice.
+The choice of $\delta$ trades precision against how much of the population the estimate describes; because each value defines a different estimand, it is not a bias-variance tradeoff. A more aggressive restriction (larger $\delta$) buys a more stable estimate but targets a smaller and potentially less generalizable population. Report results for several values of $\delta$ and check how sensitive the estimate and its interpretation are to the choice.
 
 ```{r}
 #| eval: false
@@ -720,13 +715,13 @@ for (delta in thresholds) {
 
 **Question 2: Is the treatment definition well-specified, or does it conflate distinct interventions?**
 
-If consistency diagnostics (@sec-consistency) reveal that the treatment variable conflates multiple interventions with potentially different effects, consider redefining the treatment. Options include refining the treatment variable (distinguishing different drugs within a class), coarsening it (combining similar doses into a single level), or restricting the analysis to a specific treatment version.
+If consistency diagnostics (@sec-consistency) reveal that the treatment variable conflates multiple interventions with potentially different effects, consider redefining the treatment. Options include splitting the treatment variable (distinguishing different drugs within a class), coarsening it (combining similar doses into a single level), or restricting the analysis to a specific treatment version.
 
 **Question 3: Is the static intervention plausible for all individuals?**
 
 If the scientific question involves a static intervention ("set $A = 1$ for everyone") but the data suggest that intervention is infeasible for some individuals (a medication contraindicated for a subgroup, say), consider switching to a modified treatment policy or a stochastic intervention. A modified treatment policy defines the intervention as a shift from the natural treatment value, such as $d(A, W) = A + \delta$ for a continuous exposure. Because it is defined relative to each individual's actual treatment, instead of forcing everyone onto the same level, it tends to respect the observed support.
 
-For binary treatments, the stochastic analog changes the probability of treatment instead of fixing it: instead of "set $A = 1$," the intervention multiplies each person's odds of treatment by a factor $\delta$, an incremental propensity score intervention [@kennedy2019ipsi]. A probability of zero stays zero under that shift, so the intervention avoids the structural positivity violations that arise when $P(A = 1 \mid W = w) = 0$ for some $w$. The `lmtp` package estimates it through its `ipsi()` shift.
+For binary treatments, the stochastic analog changes the probability of treatment instead of fixing it: instead of "set $A = 1$," the intervention multiplies each person's odds of treatment by a factor $\delta$, an incremental propensity score intervention [@kennedy2019ipsi]. A probability of zero stays zero under that shift, so the intervention avoids the structural positivity violations that arise when $P(A = 1 \mid W = w) = 0$ for some $w$. The `lmtp` package's `ipsi()` shift is a different, risk-ratio version: it multiplies the probability of treatment (or of no treatment) instead of the odds, so a probability of one does not stay one, and it can move patients to a treatment level nobody with their covariates receives; check positivity before using it.
 
 **Question 4: Is the marginal effect the appropriate target, or should conditional effects be considered?**
 
@@ -743,13 +738,13 @@ The following table summarizes the relationship between diagnostic findings and 
 | Diagnostic Finding | Primary Concern | Recommended Adaptation |
 |:---|:---|:---|
 | Propensity scores near 0 or 1 | Positivity violation | Restrict population or switch to MTP |
-| ESS ratio < 0.5 | Extreme weights | Restrict population or use stabilized weights |
+| ESS ratio < 0.5 | Extreme weights | Restrict population |
 | Clever covariate $|H| > 50$ | TMLE instability | Investigate source; restrict or redefine estimand |
 | EIF dominated by few observations | Fragile estimate | Restrict population or apply C-TMLE |
 | Truncation sensitivity > 20% | Support-dependent estimate | Report range; consider MTP |
 | Library sensitivity > 20% | Model-dependent estimate | Expand library; consider simpler estimand |
 | Time-specific PS near boundaries | Longitudinal positivity | Shorten time horizon or use MTP |
-| Cumulative weights > 1000 | Compounded violations | Shorten time horizon; use LTMLE |
+| Cumulative weights > 1000 | Compounded violations | Shorten time horizon |
 | Bootstrap/IF SE ratio > 1.5 | Unreliable inference | Use bootstrap CI; consider CV-TMLE |
 | Coverage < 0.90 in simulation | Finite-sample failure | Increase sample size or simplify estimand |
 
@@ -779,9 +774,9 @@ source("_data/load-haart-cohort.R")
 
 See the [Running Case Study](00-case-study.qmd) for the full data description [@vanderwal2011ipw].
 
-Sensitivity analysis matters especially for the HAART cohort. The measured confounders (`age`, `sex`, and `cd4.sqrt`) capture important drivers of treatment decisions and mortality, but several plausible confounders are absent from the data. Medication adherence, WHO clinical staging, and socioeconomic factors all plausibly influence both the decision to initiate HAART (`haartind`) and the risk of death (`event`). A strong enough unmeasured variable of this kind could bias the estimated treatment effect.
+Sensitivity analysis matters especially for the HAART cohort. The measured confounders (`age`, `sex`, and `cd4.sqrt`) capture important drivers of treatment decisions and mortality, but several plausible confounders are absent from the data. Engagement in care before treatment, WHO clinical staging, and socioeconomic factors all plausibly influence both the decision to initiate HAART (`haartind`) and the risk of death (`event`). A strong enough unmeasured variable of this kind could bias the estimated treatment effect.
 
-The E-value framework lets us quantify how strong such confounding would need to be. Suppose a prior analysis (using g-computation, IPTW, or TMLE) estimates a protective risk ratio of about 0.70 for HAART on mortality.
+The E-value framework lets us quantify how strong such confounding would need to be. Suppose a prior analysis (using g-computation, IPTW, or TMLE) estimates a protective risk ratio of about 0.70 for HAART on mortality. If that estimate came from the one-row-per-patient snapshot of earlier chapters, where treatment means ever initiating HAART during follow-up, it also carries immortal time bias that favors HAART, and patients who drop out are counted as survivors (@sec-design-time-zero); an E-value speaks only to unmeasured confounding, not to that bias.
 
 ```{r}
 # Suppose the estimated risk ratio for HAART on mortality is:
@@ -795,7 +790,7 @@ cat("E-value for HAART mortality estimate:", round(e_val_haart, 2), "\n")
 # ratio of at least this magnitude to fully explain away the result.
 ```
 
-Adherence is the most plausible unmeasured confounder here. Patients who adhere to HAART tend to be healthier and more engaged with care, which could inflate the apparent treatment benefit. The quantitative bias analysis from @sec-unmeasured-sensitivity applies directly: specify plausible values for adherence prevalence among treated and untreated patients, and for the effect of adherence on mortality, then compute a bias-corrected estimate. If the corrected estimate stays protective, the finding is more credible. The truncation sensitivity analysis is relevant too, since patients with very low or very high propensity for HAART initiation (driven by extreme CD4 values or `dropout` patterns) can produce unstable weights.
+Engagement in care before treatment is one plausible unmeasured confounder here: patients who attend clinic regularly may be both more likely to start HAART and healthier, which could inflate the apparent treatment benefit. Adherence to HAART cannot play this role, because it exists only after initiation. The quantitative bias analysis from @sec-unmeasured-sensitivity applies directly: specify plausible values for the prevalence of good engagement among treated and untreated patients, and for its effect on mortality, then compute a bias-corrected estimate. If the corrected estimate stays protective, the finding is more credible. The truncation sensitivity analysis is relevant too, since patients with very low or very high propensity for HAART initiation (driven by extreme CD4 values) can produce unstable weights.
 
 ---
 
@@ -840,7 +835,7 @@ The following plots and tables should be included in the main text or supplement
 
 **Super Learner coefficient table.** A table reporting the cross-validated risk and the ensemble coefficient for each candidate learner in the library, separately for the outcome regression and the treatment mechanism.
 
-**Influence curve distribution.** A histogram or density plot of the estimated influence curve values, annotated with the mean, standard deviation, skewness, and kurtosis. This plot reveals the shape of the estimator's sampling distribution and can identify departures from normality that affect the validity of confidence intervals.
+**Influence curve distribution.** A histogram or density plot of the estimated influence curve values, annotated with the mean, standard deviation, skewness, and kurtosis. This plot shows which observations carry the most influence on the estimate; a few extreme values warn that the normal approximation behind the confidence interval may be poor at this sample size.
 
 **Calibration plot.** For the outcome regression: predicted versus observed values (for continuous outcomes) or predicted versus observed event rates within deciles (for binary outcomes). This plot assesses the most directly relevant aspect of outcome model fit for the causal estimator.
 
@@ -898,7 +893,7 @@ The replicability of a causal analysis depends on complete documentation of the 
 
 **Truncation and bounding.** The truncation threshold $\delta$ applied to propensity scores, or the `gbound` parameter in the `tmle` package. Whether truncation was pre-specified or selected based on the data.
 
-**Cross-fitting.** Whether cross-fitting was used (and if so, how many folds), or whether the standard (non-cross-fitted) TMLE was applied. If CV-TMLE was used, the number of outer folds.
+**Cross-fitting.** Whether cross-fitting was used (and if so, how many folds), or whether the standard TMLE was applied; the `tmle` package, for example, cross-validates the initial outcome fit by default (`cvQinit = TRUE`) but fits the propensity score on the full data. If CV-TMLE was used, the number of outer folds.
 
 **Software and versions.** The R (or other language) version, the package versions for `tmle`, `SuperLearner`, `lmtp`, `drtmle`, or other packages used, and any custom code used for diagnostics or estimation. This information is essential for computational reproducibility and should be reported even when it seems obvious, because package behavior can change across versions.
 
@@ -908,7 +903,7 @@ The replicability of a causal analysis depends on complete documentation of the 
 
 Sensitivity analyses should be presented in a structured format that makes clear (1) what assumption is being relaxed, (2) what range of departures from the assumption is being considered, and (3) how the conclusion changes across that range. A recommended reporting structure follows.
 
-**E-values.** Report the E-value for both the point estimate and the confidence interval limit closest to the null. Interpret the E-value in context: compare the required confounder strength to the known strength of measured confounders. For example: "The E-value of 3.2 for the point estimate means that an unmeasured confounder associated with both treatment and outcome by a risk ratio of at least 3.2 would be needed to explain away the observed effect. Among measured confounders, the strongest association with treatment is for confounder $W_3$ (RR = 1.8), suggesting that the required unmeasured confounding would need to be substantially stronger than any measured confounder."
+**E-values.** Report the E-value for both the point estimate and the confidence interval limit closest to the null. Interpret the E-value in context: compare the required confounder strength to the known strength of measured confounders. For example: "The E-value of 3.2 for the point estimate means that an unmeasured confounder associated with both treatment and outcome by a risk ratio of at least 3.2 would be needed to explain away the observed effect. Among measured confounders, the strongest, $W_3$, has risk ratios of at most 1.8 with both treatment and outcome, suggesting that the required unmeasured confounding would need to be substantially stronger than any measured confounder."
 
 **Quantitative bias analysis.** Report the distribution of bias-adjusted estimates under the assumed prior distributions on the bias parameters. A forest plot showing the original estimate, the median bias-adjusted estimate, and the 95\% interval of bias-adjusted estimates provides a visual summary.
 
@@ -924,11 +919,11 @@ All sensitivity analyses should be presented together so the reader can form a c
 
 The interpretation section of a causal inference analysis should address the strength and limitations of the causal claim head-on. Avoid two common errors: overstating the evidence ("our study proves the treatment causes the outcome") and understating it ("this is merely an observational study and no causal conclusions can be drawn").
 
-A more accurate framing acknowledges the strength of the evidence while being transparent about its limits. The following template is a starting point:
+A more accurate framing states the strength of the evidence while being transparent about its limits. The following template is a starting point:
 
 "Under the assumptions of conditional exchangeability (no unmeasured confounding given the measured covariates $W$), positivity (adequate overlap between treatment groups), and consistency (a well-defined intervention), our analysis estimates that [treatment] causes a [direction and magnitude] change in [outcome]. The identification assumptions cannot be verified from the observed data, but the following diagnostic evidence supports their plausibility: [cite specific diagnostics]. The sensitivity analysis indicates that the finding is robust to unmeasured confounding of moderate strength (E-value = [value]) and to weight truncation across a range of thresholds [range]. The main limitation is [specific threat identified by diagnostics], which could bias the estimate in the direction of [direction if known]."
 
-This framing does several things at once. It makes the identification assumptions explicit, so the reader knows what is being assumed. It cites specific diagnostic evidence instead of asserting the assumptions without support. It quantifies the finding's robustness through sensitivity analyses. And it names the single threat the analyst considers most concerning, rather than offering a generic disclaimer.
+This framing does several things at once. It makes the identification assumptions explicit, so the reader knows what is being assumed. It cites specific diagnostic evidence instead of asserting the assumptions without support. It quantifies the finding's robustness through sensitivity analyses. And it names the single threat the analyst considers most concerning, instead of a generic disclaimer.
 
 ::: {.callout-important}
 ## Diagnostic reporting checklist
@@ -1018,13 +1013,13 @@ The legitimate options are to change the estimand to one the data support (a shi
 ## Sources and further reading
 
 - @vanderweele2017evalue introduces the E-value and its interpretation.
-- @vanderweele2019sensitivity and @ding2016sensitivity develop sensitivity analysis without parametric bias models.
+- @ding2016sensitivity develops sensitivity analysis without parametric bias models, and @vanderweele2019sensitivity corrects common misreadings of the E-value.
 - @robins2000sensitivity sets out bias-function sensitivity analysis for unmeasured confounding.
-- @morris2019simulation is the reference for designing simulation studies, including the outcome-blind ones used here.
+- @morris2019simulation is the reference for designing simulation studies, and its advice applies to the outcome-blind ones sketched here.
 - @gruber2022sap and @conover2025diagnostics cover pre-specification and objective diagnostics in a regulatory setting.
 - @petersen2012diagnosing on positivity, estimand adaptation, and what to do when the data do not support the question.
 - @hernan2004selection for the structural account of selection bias that the selection-bias models here formalize.
 
 ## What comes next
 
-Sensitivity analysis is what you do once the estimate exists. @sec-clean-room turns the same discipline forward in time: lock the analysis plan, run every diagnostic and every estimand-feasibility check with the outcome masked, and record the decisions before anyone can see which way they push the result.
+@sec-missing-data comes next and works through the two threats this chapter only sketched, missing data and measurement error. After it, @sec-clean-room turns the discipline of this chapter forward in time: lock the analysis plan, run every diagnostic and every estimand-feasibility check with the outcome masked, and record the decisions before anyone can see which way they push the result.

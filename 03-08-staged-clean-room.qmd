@@ -59,10 +59,10 @@ fmt_tip <- function(x) {
 
 A staged, clean-room design [@muntner2024staging] is an answer to a credibility problem in real-world evidence: an analytic decision made after seeing the treatment-outcome association is not credible, however good the analyst's faith. The design responds with sequence and separation. Work proceeds in stages, each stage produces a document the next stage consumes, and the analyst who designs the study never sees the outcome. A review team reads the design-stage evidence and decides whether the analysis proceeds, proceeds with qualification, or stops. The published account describes the arrangement in a large distributed-database study, with a decision log recording each issue, decision, rationale, and decision-maker. @sec-roadmap introduced this pre-specification discipline; this chapter is about what the blinded stages should contain.
 
-That protection is real, and nothing here argues against it. The argument is about the content of the blinded stages. In a traditional implementation, the design-stage evidence is a cohort flow diagram, a Table 1, a propensity model, and a balance table. The review team looks at standardized mean differences, sees them fall below 0.1 after weighting or matching, and authorizes the analysis. Three questions never get asked, because nothing in the blinded evidence can answer them:
+That protection is real, and nothing here argues against it. The argument is about the content of the blinded stages. In a traditional implementation, the design-stage evidence is a cohort flow diagram, a Table 1, a propensity model, and a balance table. The review team looks at standardized mean differences, sees them fall to about 0.1 or below after weighting or matching, and authorizes the analysis. Three questions never get asked, because nothing in the blinded evidence can answer them:
 
-1. **Is the planned estimand estimable at all?** Balance diagnostics are computed on the weighted or matched sample and say nothing about the patients the weighting effectively removed. A cohort can produce an excellent balance table for a comparison the data cannot support, because the patients who make the comparison unsupportable carry almost no weight in the diagnostic.
-2. **Will the chosen estimator hold up under the data problems the team already knows about?** The fit-for-purpose review [@gatto2023spifd2] names plausible threats: covariate missingness, exposure misclassification, an unmeasured clinical judgment that steered prescribing. A traditional design records these threats in prose and proceeds. Whether the chosen estimator is stable or fragile under them is a quantitative question the blinded stage never poses.
+1. **Is the planned estimand estimable at all?** Balance diagnostics are computed on the weighted or matched sample and say nothing about the patients the weighting effectively removed. A cohort can produce an excellent balance table for a comparison the data cannot support, because matching, or weighting toward the treated, gives the patients who make the comparison unsupportable almost no weight in the diagnostic; full-cohort ATE weights instead give the few treated patients in the unsupported region extreme weights, which a balance table does not show.
+2. **Will the chosen estimator hold up under the data problems the team already knows about?** The fit-for-purpose review [@gatto2023spifd2], a structured check of whether the study design and data can answer the question, names plausible threats: covariate missingness, exposure misclassification, an unmeasured clinical judgment that steered prescribing. A traditional design records these threats in prose and proceeds. Whether the chosen estimator is stable or fragile under them is a quantitative question the blinded stage never asks.
 3. **When a negative control misbehaves, what exactly has been learned?** A single negative-control estimate that excludes the null says residual confounding exists somewhere. It does not say where, whether a prespecified restriction removes it, or what that implies for the estimand.
 
 The Causal Roadmap and targeted learning give outcome-blind answers to all three. A clean room whose blinded stages carry those answers is a better design, and on data with a known truth the difference can be measured; that measurement is the second half of this chapter.
@@ -83,13 +83,13 @@ The Causal Roadmap of @sec-roadmap [@petersen2014causal; @dang2023causal] struct
 
 Two of its habits matter most here.
 
-First, the roadmap treats the estimand as a decision with alternatives. The average treatment effect over the full cohort is one choice among several; the effect in the treated, the effect in the region of covariate support, and the overlap-weighted effect are others, each answering a different clinical question and each making different demands on the data [@petersen2012positivity]. A design whose data cannot identify the ATE has not failed; it has answered a design question, and the roadmap's response is to move to an estimand the design supports and to say so. @sec-positivity-overlap made the same point for a single analysis; here it becomes a pre-registered rule.
+First, the roadmap treats the estimand as a decision with alternatives. The average treatment effect over the full cohort is one choice among several; the effect in the treated, the effect in the region of covariate support, and the overlap-weighted effect are others, each answering a different clinical question and each making different demands on the data [@petersen2012positivity]. A design whose data cannot support the ATE has not failed; it has answered a design question, and the roadmap's response is to move to an estimand the design supports and to say so. @sec-positivity-overlap made the same point for a single analysis; here it becomes a pre-registered rule.
 
 Second, the roadmap asks for the estimator's operating characteristics before the estimator is trusted, and gets them by simulation. Both habits work without outcome access. The clean room supplies the sequence and the blinding; the roadmap supplies what the blinded stages should contain [@gruber2022sap]. The closest published version of this arrangement is the blinded validity-diagnostics gate of @conover2025diagnostics: named diagnostics are computed while effect estimates stay blinded, and unblinding depends on passing them.
 
 Targeted maximum likelihood estimation fits this arrangement for practical reasons:
 
-- The estimand is declared first and the estimator is defined as the targeted update of an initial outcome model toward that estimand, so the analysis target is separable from the nuisance fits and can be locked before outcome access.
+- The estimand is stated first and the estimator is defined as the targeted update of an initial outcome model toward that estimand, so the analysis target is separable from the nuisance fits and can be locked before outcome access.
 - The nuisance strategy (the Super Learner libraries, the propensity truncation, the cross-fitting scheme) is an enumerable specification. Distinct specifications are distinct candidates, and candidates can be screened on simulated outcomes, which permits data-adaptive machine learning under full prespecification.
 - TMLE is doubly robust: consistent if either the outcome model or the treatment model is estimated well, which is a sensible property to want when nuisance choices had to be fixed before the outcome could inform them.
 - Inference comes from the efficient influence function, so the same simulated-outcome loop that screens point estimators can also check whether the reported standard errors are the right size.
@@ -102,7 +102,7 @@ Each of these lets the estimator's decisions be fixed before outcome access, whi
 
 The `cleanTMLE` package [@mertens2026cleantmle] is the software layer for this combined design, for a binary point exposure and a binary outcome. Its exported surface is sixteen verbs that run in stage order against a single object, the analysis lock, and everything before the final two verbs is computable without reading the primary outcome.
 
-| Stage | Verbs | Blinded question answered |
+| Stage | Verbs | Purpose |
 |---|---|---|
 | 1: lock and declarations | `create_analysis_lock()`, `declare_negative_controls()`, `declare_estimand_ladder()` | What exactly is the plan, and what rules will decisions follow? |
 | 2: design estimability | `fit_ps()`, `assess_support()`, `estimand_feasibility()`, `simulate_support()` | Is the planned comparison estimable, and with which estimand? |
@@ -110,7 +110,7 @@ The `cleanTMLE` package [@mertens2026cleantmle] is the software layer for this c
 | 3: residual confounding | `negative_control_ladder()`, `check_process_indicators()` | Is there residual confounding, and where does it live? |
 | Review | `design_report()`, `export_design_log()` | What does the review team read, and what record is released? |
 | 4: estimation | `estimate_effect()`, `run_estimand_ladder()` | The declared primary and its feasible fallbacks, labeled. |
-: The sixteen verbs of `cleanTMLE`, by stage. {#tbl-cleantmle-verbs}
+: The sixteen workflow verbs of `cleanTMLE`, by stage. {#tbl-cleantmle-verbs}
 
 The worked example leans on three design features of the package.
 
@@ -118,7 +118,7 @@ The worked example leans on three design features of the package.
 
 **Decision rules are declared, fingerprinted, and applied mechanically.** The stress-test thresholds (`dq_thresholds`) and the negative-control criteria (`nc_criteria`) are arguments of `create_analysis_lock()`, and the resulting GO / FLAG / STOP verdicts are pure functions of the declared rules, the declared threat grid, and the computed metrics. There is no judgment call at reading time, which means there is nothing for the realized effect direction to steer.
 
-**Authorization is a person on the record.** A lock created with `enforce = TRUE` refuses Stage 4 estimation until the outcome is unmasked through `unmask_outcome()` with a named `approved_by`, which writes the authorization into the lock's design log. `export_design_log(format = "muntner")` releases that log in the decision-log structure of the staged-analysis literature (date, stage, issue, decision, rationale, decided by).
+Authorization comes from a named person, on the record: a lock created with `enforce = TRUE` refuses Stage 4 estimation until the outcome is unmasked through `unmask_outcome()` with a named `approved_by`, which writes the authorization into the lock's design log. `export_design_log(format = "muntner")` releases that log in the decision-log structure of the staged-analysis literature (date, stage, issue, decision, rationale, decided by).
 
 ::: {.callout-warning}
 ## What the software does not do
@@ -129,11 +129,11 @@ The worked example leans on three design features of the package.
 
 ## A simulated cohort with a known truth
 
-The rest of the chapter runs on SPARC-AF, a simulated pharmacoepidemiology cohort built to fail in the way the staged design is meant to catch. Read it as a claims-based comparison of a newer oral anticoagulant (`noac = 1`) against warfarin (`noac = 0`) in older adults with atrial fibrillation, with a binary outcome, ischemic stroke or systemic embolism within twelve months (`stroke_12m`). Because the cohort is simulated, every estimand has a computable truth, and both analyses can be graded against it. The running HAART cohort of the rest of the book is not used here: with 31 deaths and three baseline covariates it has neither the channeling nor the event count that make the staged design's questions bite.
+The rest of the chapter runs on a simulated pharmacoepidemiology cohort built to fail in the way the staged design is meant to catch. Read it as a claims-based comparison of a newer oral anticoagulant (`noac = 1`) against warfarin (`noac = 0`) in older adults with atrial fibrillation, with a binary outcome, ischemic stroke or systemic embolism within twelve months (`stroke_12m`). Because the cohort is simulated, every estimand has a computable truth, and both analyses can be graded against it. The running HAART cohort of the rest of the book is not used here: with 31 deaths and three baseline covariates it has neither the channeling nor the event count that make the staged design's questions bite.
 
 Three features of the cohort matter for what follows:
 
-- **Contraindication channeling.** Severe renal impairment steers prescribing toward warfarin almost deterministically, so one clinically coherent stratum has essentially no treated patients. The full-cohort ATE is not identified there except by extrapolation.
+- **Contraindication channeling.** Severe renal impairment steers prescribing toward warfarin almost deterministically, so one clinically coherent stratum has essentially no treated patients. There the full-cohort ATE can be estimated only by extrapolation or extreme weights.
 - **Heterogeneity where the channeling is.** The anticoagulant is protective below severe renal impairment and mildly harmful under it, where accumulation erodes the benefit, which is why prescribers channel. Extrapolation into the unsupported stratum therefore imports a benefit where the truth is harm.
 - **An unmeasured clinical judgment.** A latent fall-risk assessment `U`, never recorded in the data, nudges prescribers toward warfarin (almost entirely within the contraindicated stratum), raises stroke risk, and lowers health-seeking behavior. A negative-control outcome, influenza vaccination, declared in the health-seeking-behavior domain of @muntner2024staging, inherits `U` and is causally untouched by anticoagulant choice.
 
@@ -259,13 +259,13 @@ n_dropped <- length(tr) - length(pairs_t)
 
 The matched balance table is what a traditional review examines, and it looks the way a passing table looks: the largest standardized mean difference is `r sprintf("%.3f", max(balance))` (for `r names(balance)[which.max(balance)]`), essentially at the conventional 0.1 rule of thumb, with the renal indicators balanced almost exactly. The blinded stage passes, the outcome is linked, and the reported primary result is a matched risk difference of `r fmt_pp(rd_trad)` percentage points, 95 percent confidence interval `r fmt_ci(ci_trad[1], ci_trad[2])`, presented as the effect of the newer anticoagulant on twelve-month stroke risk in the study population. What the balance table does not show is the denominator of the claim: the caliper silently discarded `r n_dropped` of the `r length(tr)` treated patients it could not match, and nothing in the reviewed evidence says who they were.
 
-Grade it against the truth of the population it names. The full-cohort ATE is `r fmt_pp(truth_ate_full)` percentage points; the reported interval `r if (ci_trad[2] < truth_ate_full) "excludes it from below" else if (ci_trad[1] > truth_ate_full) "excludes it from above" else "covers it in this replication"`. The estimate sits near the supported-region truth of `r fmt_pp(truth_ate_supported)` percentage points, and the reason is mechanical: the caliper removed the treated patients who had no counterparts, so the matched analysis answers a question about the matchable, while the report speaks about the population. The number is not so much wrong as mislabeled, and the label is what the clinical reader acts on: the report claims a benefit of about `r fmt_pp(abs(rd_trad))` percentage points for a population in which one patient in `r round(1 / share_severe)` was, in truth, mildly harmed.
+Grade it against the truth of the population it names. The full-cohort ATE is `r fmt_pp(truth_ate_full)` percentage points; the reported interval `r if (ci_trad[2] < truth_ate_full) "excludes it from below" else if (ci_trad[1] > truth_ate_full) "excludes it from above" else "covers it in this replication"`. The estimate sits near the supported-region truth of `r fmt_pp(truth_ate_supported)` percentage points, and the reason is mechanical: 1:1 matching estimates an effect among the matched treated patients, and only `r treated_severe` treated patients sit in the severe-renal stratum, so the matched analysis answers a question about the matchable treated, while the report speaks about the population. The number is not so much wrong as mislabeled, and the label is what the clinical reader acts on: the report claims a benefit of about `r fmt_pp(abs(rd_trad))` percentage points for a population in which `r fmt_pp(share_severe)` percent of patients were, in truth, mildly harmed.
 
 Nothing in the traditional blinded evidence flags any of this; the balance table is excellent. The design passed every diagnostic it computed, and the diagnostics it did not compute are where the problem lived.
 
 ::: {.callout-important}
 ## The core lesson of the traditional arm
-A clean balance table on the matched (or weighted) sample is compatible with a comparison the data cannot support, because the patients who make the comparison unsupportable are the very ones the matching discards or the weights suppress. Estimability has to be assessed on the whole eligible cohort, per estimand, before outcome access. That assessment is a statistical computation, and it was available to this design team all along.
+A clean balance table on the matched (or weighted) sample is compatible with a comparison the data cannot support, because the patients who make the comparison unsupportable are the very ones the matching discards; under full-cohort ATE weights the problem shows up instead as a few treated patients with extreme weights, which the table does not report. Estimability has to be assessed on the whole eligible cohort, per estimand, before outcome access. That assessment is a statistical computation, and it was available to this design team all along.
 :::
 
 ---
@@ -276,9 +276,9 @@ Now the same data through the sixteen-verb workflow. The narration is longer tha
 
 ### Stage 1: the lock, with the rules on it
 
-The lock seals the specification and the decision rules together. The stress-test thresholds and the negative-control criteria go in here, before any diagnostic is computed, so the verdicts later are readings of prespecified rules. The lock is created with `enforce = TRUE`: estimation will refuse to run until a named approver unmasks the outcome, which makes the review step structural. The estimand ladder is the pre-registered response to a support failure: the primary is the full-cohort ATE, and if the support verdict reaches SEVERE, the declared fallbacks (the trimmed ATE, then the ATT) take over, as a logged design decision.
+The lock seals the specification and the decision rules together. The stress-test thresholds and the negative-control criteria go in here, before any diagnostic is computed, so the verdicts later are readings of prespecified rules. The lock is created with `enforce = TRUE`: estimation will refuse to run until a named approver unmasks the outcome, which makes the review step structural. The estimand ladder is the pre-registered response to a support failure: the primary is the full-cohort ATE, and if the support verdict (the overlap grade computed at Stage 2, which runs from PASS through FLAG and SEVERE to FAIL) reaches SEVERE, the declared fallbacks (the trimmed ATE, then the ATT) take over, as a logged design decision.
 
-The lock also fixes where the simulated outcomes will come from. The plasmode generator [@franklin2014plasmode] needs a baseline outcome surface, the risk of stroke given covariates, and the default hybrid mode fits it on the study cohort's own outcome. That fit never sees treatment, but on a cohort like this one, with prescribing this predictable, a covariate-only outcome model approximates the outcome rate by propensity stratum, which is the crude association; the package warns when the propensity c-statistic passes 0.80. This chapter therefore declares `dgp_mode = "external_pilot"` and takes the baseline surface from a pilot cohort, here an earlier window of the same registry simulated with a different seed, fitted from covariates alone. Every design-stage verb then reads no outcome from the study cohort.
+The lock also fixes where the simulated outcomes will come from. The plasmode generator [@franklin2014plasmode], which keeps the cohort's real covariates and simulates outcomes with a known effect, needs a baseline outcome surface, the risk of stroke given covariates, and the default hybrid mode fits it on the study cohort's own outcome. That fit never sees treatment, but on a cohort like this one, with prescribing this predictable, a covariate-only outcome model approximates the outcome rate by propensity stratum, which is the crude association; the package warns when the propensity c-statistic passes 0.80. This chapter therefore declares `dgp_mode = "external_pilot"` and takes the baseline surface from a pilot cohort, here an earlier window of the same registry simulated with a different seed, fitted from covariates alone. Every design-stage verb then reads no outcome from the study cohort.
 
 ```{r}
 #| label: pilot
@@ -329,15 +329,15 @@ sup <- assess_support(ps)
 print(sup)
 ```
 
-The support verdict is **`r sup$verdict`**. Where the traditional analysis looked at balance on the weighted sample, `assess_support()` looks at the whole eligible cohort: the share of patients outside the prespecified propensity band, the largest implied weight, the effective sample size, and an escalation rule for covariate strata in which treatment is near-deterministic. This verdict surfaces the severe-renal channeling that the balance table absorbed: the near-deterministic stratum it names is the severe-renal group, with `r sup$near_deterministic$n_treated_in_stratum[1]` treated patients among `r sup$near_deterministic$n_in_stratum[1]`. The mirrored histogram shows it at a glance: the control mass piled against zero has no treated counterpart.
+The support verdict is **`r sup$verdict`**. Where the traditional analysis looked at balance on the matched sample, `assess_support()` looks at the whole eligible cohort: the share of patients outside the prespecified propensity band, the largest implied weight, the effective sample size, and an escalation rule for covariate strata in which treatment is near-deterministic. This verdict surfaces the severe-renal channeling that the balance table absorbed: the near-deterministic stratum it names is the severe-renal group, with `r sup$near_deterministic$n_treated_in_stratum[1]` treated patients among `r sup$near_deterministic$n_in_stratum[1]`. The mirrored histogram shows it at a glance: the control mass piled against zero has almost no treated counterpart.
 
 ```{r}
 #| label: fig-support
-#| fig-cap: "Mirrored propensity histograms on the whole eligible cohort: treated patients above the axis, controls below, the declared band marked by the dashed lines and the region outside it shaded. The control mass against zero is the severe-renal stratum the balance table absorbed."
+#| fig-cap: "Mirrored propensity histograms on the whole eligible cohort: treated patients above the axis, controls below, the prespecified band (propensity 0.05 to 0.95) marked by the dashed lines and the region outside it shaded."
 plot(sup)
 ```
 
-The feasibility table then asks the estimand question directly, for every rung of the ladder:
+The feasibility table then asks the estimand question directly, for each candidate estimand, including every rung of the ladder:
 
 ```{r}
 #| label: feasibility
@@ -347,7 +347,7 @@ print(fea)
 
 The full-cohort ATE is not feasible on this design, while `r paste(unique(sub(" \\[.*$", "", fea$table$estimand[fea$table$feasible])), collapse = ", ")` remain available; this is the design finding of the whole analysis. The ATT's weights on controls are bounded, and the trimmed ATE restricts to the region where both arms occur, so both survive the channeling that defeats the ATE. Because the ladder was declared at Stage 1, the switch this table recommends is a pre-registered decision.
 
-An outcome-blind support map (`simulate_support()`) completes the estimability file: it resamples covariates, redraws treatment from the fitted generating propensity, simulates outcomes over a prespecified surface family, and scores each estimand's estimator where the truth is known. A small run keeps this chapter light; a real study would use several hundred replicates.
+An outcome-blind support map (`simulate_support()`) completes the estimability file: it resamples covariates, redraws treatment from the fitted generating propensity, simulates outcomes from a prespecified set of outcome models, and scores each estimand's estimator where the truth is known. A small run keeps this chapter light; a real study would use several hundred replicates.
 
 ```{r}
 #| label: supportmap
@@ -377,9 +377,9 @@ st <- stress_test(lock, cands, threats = threats,
 st$verdict
 ```
 
-Because the thresholds were fingerprinted at lock creation, the verdict table is a lookup, and the tipping points give the first declared severity at which each candidate crosses a locked bound. On this design the verdict is `r paste(unique(st$verdict$verdict), collapse = " and ")` for every candidate, and the baseline rows say why. With no threat applied, coverage is already `r fmt_range(st$baseline$coverage)`, and the mean standard error is `r fmt_range(100 * st$baseline$se_cal, 0)` percent of the empirical standard deviation of the estimate, so a full-cohort TMLE on this cohort reports intervals that are too narrow before any data-quality threat is applied. The stress test scores the full-cohort ATE, because that is the estimand its plasmode truth is defined on, and the support verdict has already ruled that estimand out. Under the declared threats the worst absolute bias across candidates is `r sprintf("%.3f", max(abs(st$metrics$bias[st$metrics$scenario != "none"])))`, against the locked bound of `r st$thresholds$max_abs_bias`; the breach that drives the verdict is coverage, and it was there at baseline. The verdict is a second, outcome-blind reading of the support failure, and the documented review response it asks for is the estimand switch the ladder pre-registered.
+Because the thresholds were fingerprinted at lock creation, the verdict table is a lookup, and the tipping points give the first declared severity at which each candidate crosses a locked bound. On this design the verdict is `r paste(unique(st$verdict$verdict), collapse = " and ")` for every candidate, and the stress test's results with no threat applied, which the verdict table does not show, say why. With no threat applied, coverage is already `r fmt_range(st$baseline$coverage)`, and the mean standard error is `r fmt_range(100 * st$baseline$se_cal, 0)` percent of the empirical standard deviation of the estimate, so a full-cohort TMLE on this cohort reports intervals that are too narrow before any data-quality threat is applied. The stress test scores the full-cohort ATE, because that is the estimand its plasmode truth is defined on, and the support verdict has already ruled that estimand out. Under the declared threats the worst absolute bias across candidates is `r sprintf("%.3f", max(abs(st$metrics$bias[st$metrics$scenario != "none"])))`, against the locked bound of `r st$thresholds$max_abs_bias`; the breach that drives the verdict is coverage, and it was there at baseline. The verdict is a second, outcome-blind reading of the support failure, and the documented review response it asks for is the estimand switch the ladder pre-registered.
 
-The question the review team wants answered is about the analysis that will be reported, the trimmed ATE, which is the ATE on the common-support cohort. So the stress test is run again on that cohort: the rows whose untruncated propensity lies inside the declared band, under the same declared rules and the same pilot surface. Nothing about this restriction touches the outcome.
+The question the review team wants answered is about the analysis that will be reported, the trimmed ATE, which is the ATE on the common-support cohort. So the stress test is run again on that cohort: the rows whose untruncated propensity lies inside the prespecified band, under the same declared rules and the same pilot surface. Nothing about this restriction touches the outcome.
 
 ```{r}
 #| label: stage2b-cs
@@ -410,12 +410,12 @@ On the common-support cohort (`r sum(in_band)` patients) the baseline coverage i
 
 ```{r}
 #| label: fig-stress
-#| fig-cap: "Coverage of the four candidates on the common-support cohort at each declared severity of each threat. The dashed line is the nominal 0.95; the dotted red line is the locked floor of 0.90. A candidate that stays above the floor across the grid survives the declared threats."
+#| fig-cap: "Coverage of the four candidates on the common-support cohort at each declared severity of each threat. The dashed line is the nominal 0.95; the dotted red line is the locked floor of 0.90. Each point is the share of 30 simulated replicates whose 95% confidence interval covered the true effect."
 plot(st_cs, metric = "coverage") +
   geom_hline(yintercept = 0.90, linetype = "dotted", colour = "red")
 ```
 
-The candidate is then locked by the minimax rule on this stress test, and attached to the ladder on the study lock, which re-declares the ladder with the candidate on it.
+The candidate is then locked by the minimax rule on this stress test, which picks the candidate whose largest root mean squared error (RMSE) across the threat scenarios is smallest; the rule compares the RMSE itself, not the ratio printed in the verdict table. The selected candidate is attached to the ladder on the study lock, which re-declares the ladder with the candidate on it.
 
 ```{r}
 #| label: stage2b-select
@@ -441,7 +441,7 @@ ncl <- negative_control_ladder(
 print(ncl)
 ```
 
-The finding is the pattern across rungs, and the printout has two layers to read. The significance flags stay quiet on every rung: under the extreme full-cohort weights the negative-control confidence interval is wide, and a significance test has little power to see anything. The locked criteria read the same numbers differently. The declared rule asks whether the control's estimate sits inside the prespecified null band, and on the full cohort the health-seeking control sits outside it, so the Check Point 3 verdict for that rung is STOP. After the pre-registered restriction, the estimate drops inside the band and the rung reads GO. A verdict that flips from STOP to GO across one restriction localizes the residual confounding to the excluded stratum, which no single-cohort negative-control check can show. Here the localization agrees with the support analysis: the stratum the design cannot support is also the stratum through which the unrecorded judgment acts. The two blinded diagnostics, computed through different channels, point at the same patients, and the estimand switch the ladder pre-registered removes those same patients from the target.
+The finding is the pattern across rungs, and the printout has two layers to read. The significance test flags the full cohort, where the control's confidence interval excludes zero, and does not flag the restricted cohort. The locked criteria reach the same pattern through a different rule. The declared rule asks whether the control's estimate sits inside the prespecified null band, and on the full cohort the health-seeking control sits outside it, so the locked verdict for that rung, which the printout labels Check Point 3, is STOP. After the pre-registered restriction, the estimate drops inside the band and the rung reads GO. A verdict that flips from STOP to GO across one restriction localizes the residual confounding to the excluded stratum, which no single-cohort negative-control check can show. Here the localization agrees with the support analysis: the stratum the design cannot support is also the stratum through which the unrecorded judgment acts. The two blinded diagnostics, computed through different channels, point at the same patients, and the estimand switch the ladder pre-registered removes those same patients from the target.
 
 ### The review, and the record
 
@@ -452,7 +452,7 @@ rep <- design_report(lock, sup, fea, simulation = sim,
 print(rep)
 ```
 
-This object is what the review team reads: the verdicts, the feasibility table, the declared ladder, the stress-test reading for the locked candidate, and the negative-control pattern, closed by a one-line recommendation. The stress reading it carries is the common-support one, the estimand the ladder resolved to; the full-cohort verdict above is the reason the ladder moved. It contains summary statistics only, and no treatment-outcome estimate exists anywhere yet.
+This object is what the review team reads: the verdicts, the feasibility table, the declared ladder, the stress-test reading for the locked candidate, and the negative-control pattern, closed by a one-line recommendation. The stress reading it carries is the common-support one, the estimand the ladder resolved to; the SEVERE support verdict is the reason the ladder moved, and the full-cohort stress-test verdict above agrees with it. It contains summary statistics only, and no treatment-outcome estimate exists anywhere yet.
 
 ### Stage 4: estimate what was declared, on the record
 
@@ -471,29 +471,31 @@ The ladder ran the pre-registered switch: the ATE row is refused on the recorded
 
 ```{r}
 #| label: fig-ladder
-#| fig-cap: "The estimand ladder as estimated: one labelled row per feasible estimand, with the refused primary absent by design."
+#| fig-cap: "The estimand ladder as estimated: one row per fallback on the ladder, each a risk difference with its 95% confidence interval, and a dashed line at zero; the refused primary is absent by design."
 plot(fit)
 ```
 
 ```{r}
 #| label: tbl-grading
-#| tbl-cap: "How far each analysis lands from the truth of the population it claims to describe."
+#| tbl-cap: "How far each analysis lands from the truth of the population it claims to describe. Estimates are risk differences for the newer anticoagulant versus warfarin, in percentage points (pp)."
+# The trimmed ATE's truth is over the same propensity band it is estimated on.
+truth_ate_trimmed <- mean(oracle$p1[in_band] - oracle$p0[in_band])
 res    <- fit$table
 row_tr <- res[grepl("trimmed", res$estimand), , drop = FALSE][1, ]
 row_att <- res[grepl("^ATT", res$estimand), , drop = FALSE][1, ]
 
 grading <- data.frame(
-  analysis = c("Traditional 1:1 matched (labelled population effect)",
+  analysis = c("Traditional 1:1 matched (labeled population effect)",
                "cleanTMLE trimmed ATE (declared switch)",
                "cleanTMLE ATT (declared fallback)"),
   estimate_pp = c(fmt_pp(rd_trad), fmt_pp(row_tr$estimate),
                   fmt_pp(row_att$estimate)),
   target_truth_pp = c(fmt_pp(truth_ate_full),
-                      fmt_pp(truth_ate_supported),
+                      fmt_pp(truth_ate_trimmed),
                       fmt_pp(truth_att)),
   error_vs_own_target_pp = c(
     fmt_pp(rd_trad - truth_ate_full),
-    fmt_pp(row_tr$estimate - truth_ate_supported),
+    fmt_pp(row_tr$estimate - truth_ate_trimmed),
     fmt_pp(row_att$estimate - truth_att)))
 knitr::kable(grading, align = "lrrr",
              col.names = c("Analysis", "Estimate (pp)",
@@ -501,16 +503,16 @@ knitr::kable(grading, align = "lrrr",
                            "Error vs own target (pp)"))
 ```
 
-The column to read is the last one. The traditional analysis reports a full-cohort effect and misses the full-cohort truth by `r fmt_pp(abs(rd_trad - truth_ate_full))` percentage points, because its target and its arithmetic disagree. The staged analysis moved its target, by a pre-registered rule and with the move logged, to a question the design supports, and its error against that declared target is `r fmt_pp(abs(row_tr$estimate - truth_ate_supported))` percentage points. The improvement is that the claim and the estimate match, with the scope statement (`r fmt_pp(share_severe)` percent of the cohort, the severe-renal stratum, is outside the target and received no demonstrated benefit) carried in the released record rather than lost in a label.
+The column to read is the last one. The traditional analysis reports a full-cohort effect and misses the full-cohort truth by `r fmt_pp(abs(rd_trad - truth_ate_full))` percentage points, because its target and its arithmetic disagree. The staged analysis moved its target, by a pre-registered rule and with the move logged, to a question the design supports, and its error against that declared target is `r fmt_pp(abs(row_tr$estimate - truth_ate_trimmed))` percentage points. The improvement is that the claim and the estimate match, with the scope statement (`r fmt_pp(1 - mean(in_band))` percent of the cohort, nearly all of it the severe-renal stratum, is outside the target and received no demonstrated benefit) carried in the design report and the ladder's estimand labels rather than lost in a label.
 
 ```{r}
 #| label: tbl-log
-#| tbl-cap: "The last five entries of the released decision log, in the column structure of the staged-analysis literature."
+#| tbl-cap: "The released decision log, showing four of the columns of the staged-analysis decision-log structure."
 log_tail <- export_design_log(lock, format = "muntner")
 knitr::kable(tail(log_tail[, c("stage", "issue", "decision", "decided_by")], 5))
 ```
 
-The released decision log carries the declarations, the ladder switch, and the named unmasking approval. The ladder appears twice because the Stage 2b call that attached the selected candidate re-declared it; the second entry is that amendment.
+The released decision log carries the declarations and the named unmasking approval; the ladder switch is recorded with the estimates, under Logged decisions in the Stage 4 printout, not in this export. The ladder appears twice because the Stage 2b call that attached the selected candidate re-declared it; the second entry is that amendment.
 
 ### After the outcome: sensitivity, on the declared terms
 
@@ -519,8 +521,8 @@ The declared unmeasured-confounding grid gives the post-outcome sensitivity disc
 ```{r}
 #| label: evalue
 # Approximate risk ratio for the E-value: the trimmed risk difference
-# against the observed control-arm rate.
-p0_ref <- mean(dat$stroke_12m[dat$noac == 0])
+# against the observed control-arm rate inside the propensity band.
+p0_ref <- mean(dat$stroke_12m[dat$noac == 0 & in_band])
 rr_apx <- max((p0_ref + row_tr$estimate) / p0_ref, 0.02)
 compute_evalue(rr_apx)
 ```
@@ -529,7 +531,7 @@ compute_evalue(rr_apx)
 
 ## What the staged design improved
 
-Against the three questions from the opening section:
+Against the three questions from the opening section, with a fourth point about the released record:
 
 1. **The estimability question was asked, and answered, before outcome access.** The support verdict and feasibility table converted a silent extrapolation into a design finding with a pre-registered response. The traditional analysis had no stage at which this question could arise.
 2. **The estimator was chosen by a locked rule under declared threats, for the estimand actually reported.** The candidate grid, the minimax selection, the locked verdict, and the tipping points were all computed on simulated outcomes from a pilot surface against fingerprinted thresholds. Nothing about the realized effect direction could steer them, and the review team received operating characteristics instead of assurances. The full-cohort verdict itself carried information: it showed, without the outcome, that the full-cohort intervals would be too narrow, and the stress test on the common-support cohort answered the question for the trimmed ATE.

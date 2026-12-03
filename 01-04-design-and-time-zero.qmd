@@ -54,11 +54,11 @@ The active-comparator design compares initiators of drug A with initiators of dr
 
 Registry data have a structural problem here that trial data do not. The registry records the day a patient starts a statin. It does not record the day a patient became eligible for a statin and did not start one. There is no line in the database that says "on 3 March this patient met the guideline threshold and the clinician chose to wait." So the untreated comparison group has no natural time zero, and the analyst has to invent one, usually by matching each initiator to a patient who was eligible on the same calendar day and had not initiated.
 
-That construction works, and it changes the estimand. The comparison group is defined by an unobserved mechanism, namely whatever made some eligible patients start and others not, and the resulting contrast is closer to an effect among the treated than an effect in the whole eligible population. Write that into the estimand table before a peer reviewer finds it.
+That construction works, and it changes the estimand. Because each control is chosen to match an initiator, the matched cohort is built around the initiators, and the resulting contrast is closer to the average treatment effect on the treated than to the average treatment effect in the whole eligible population. Write that into the estimand table before a peer reviewer finds it.
 
 ::: {.callout-tip}
 ## Time zero for combination therapy
-Patients rarely begin two drugs on the same day. For a study of the combination, time zero is the first day the patient is on both, which is the later of the two start dates. Defining it this way also solves a second problem: it gives each patient exactly one eligible moment, so nobody enters the cohort twice.
+Patients often begin the two drugs of a combination on different days. For a study of the combination, time zero is the first day the patient is on both, which is the later of the two start dates.
 :::
 
 
@@ -85,7 +85,7 @@ The moment a protocol allows a window, an analytic trap opens. If a patient is c
 
 @sec-roadmap shows the same bias arising from the statin literature. Here the concern is what to do about it when the protocol needs a grace period.
 
-The answer is clone-censor-weight [@hernan2016specifying; @cain2010when; @maringe2020trial]. At time zero, every patient is compatible with every arm, because nobody has done anything yet. So put every patient in every arm. Then censor each copy at the moment its data stop being consistent with that arm's protocol. The copy in the "initiate within the grace period" arm is censored at the end of the grace period if the patient has not initiated; the copy in the "do not initiate" arm is censored on the day the patient initiates. Censoring is informative, because the patients who initiate differ from those who do not, so weight the remaining follow-up by the inverse probability of not yet having been censored.
+The answer is clone-censor-weight [@hernan2016specifying; @cain2010when; @maringe2020trial]. At time zero, every patient is compatible with every arm, because nobody has done anything yet. So put every patient in every arm. Then censor each copy at the moment its data stop being consistent with that arm's protocol. The copy in the "initiate within the grace period" arm is censored at the end of the grace period if the patient has not initiated; the copy in the "do not initiate" arm is censored on the day the patient initiates. This artificial censoring is informative, because the patients who initiate differ from those who do not, so weight the remaining follow-up by the inverse probability of not yet having been censored (inverse probability of censoring weighting).
 
 A patient who dies on day 10 without initiating dies in both arms, and that is what removes the bias. Their death counts against the treated arm as well as the untreated one, because on day 10 they were still following both protocols.
 
@@ -146,9 +146,10 @@ at_risk$untreated_through <- ave(1 - at_risk$p, at_risk$id, FUN = cumprod)
 ```{r}
 #| label: ccw-arms
 # P(initiate by the end of the grace period | W), per patient
-g <- at_risk[at_risk$month <= grace, ]
-p_by_grace <- tapply(g$untreated_through, g$id, function(v) 1 - v[length(v)])
-p_by_grace <- p_by_grace[as.character(seq_len(n))]
+nd <- data.frame(id = rep(seq_len(n), each = grace), month = rep(seq_len(grace), n))
+nd$W <- W[nd$id]
+nd$p <- predict(init_mod, newdata = nd, type = "response")
+p_by_grace <- 1 - tapply(1 - nd$p, nd$id, prod)
 init_by_grace <- !is.na(init_month) & init_month <= grace
 
 # Arm 1: "initiate within 6 months". Copies that have not initiated are
@@ -173,7 +174,7 @@ round(c(ccw, `risk difference` = unname(diff(rev(ccw)))), 4)
 
 ```{r}
 #| label: fig-ccw-comparison
-#| fig-cap: "Cumulative mortality under a drug with no effect. The left panel splits patients by whether they ever initiated, the classification that creates immortal time: the ever-initiated curve is pulled down because reaching initiation requires surviving to it. The right panel clones every patient into both arms, censors each copy when it deviates from its protocol, and weights for that censoring. The two arms then coincide, which is the truth."
+#| fig-cap: "Cumulative mortality under a drug with no effect. The left panel splits patients by whether they ever initiated, the classification that creates immortal time: the ever-initiated curve is pulled down because reaching initiation requires surviving to it. The right panel clones every patient into both arms, censors each copy when it deviates from its protocol, and weights for that censoring. The two arms then nearly coincide; the true risk difference is zero."
 #| code-fold: true
 #| fig-height: 4
 library(ggplot2)
@@ -203,11 +204,11 @@ ggplot(curves, aes(month, risk, colour = arm)) +
   scale_colour_manual(values = c("Ever initiated" = "#2c7fb8", "Never initiated" = "#d95f02",
                                  "Initiate within 6 months" = "#2c7fb8", "Do not initiate" = "#d95f02")) +
   labs(x = "Months since time zero", y = "Cumulative mortality", colour = NULL,
-       title = "A drug with no effect, analysed two ways") +
+       title = "A drug with no effect, analyzed two ways") +
   theme_minimal() + theme(legend.position = "bottom")
 ```
 
-The clone-censor-weight estimate lands within a fraction of a percentage point of zero, which is the truth. Two practical warnings come with it. The weights grow through follow-up in the "do not initiate" arm, because remaining untreated for two years is rare among sick patients, and by month 24 the largest weight exceeds `r sprintf("%.0f", max(arm0$wt))`. That is a positivity signal, and @sec-positivity-overlap has the diagnostics for reading it. Second, the artificial censoring is only ignorable given the variables in the initiation model. Here the model is correct by construction; in a registry it is a Super Learner fit on everything recorded before the decision, and it is the weakest link in the analysis.
+In this simulated cohort the clone-censor-weight risk difference is `r round(unname(diff(rev(ccw))), 3)`, against a true value of zero. The `r sprintf("%.0f", abs(naive_rd) * 100)`-point gap of the naive split is gone, and what is left is sampling error in one cohort of `r format(n, big.mark = ",")` patients. Two practical warnings come with the estimate. The weights grow through follow-up in the "do not initiate" arm, because remaining untreated for two years is rare among sick patients, and by month 24 the largest weight exceeds `r floor(max(arm0$wt))`. That is a positivity signal, and @sec-positivity-overlap has the diagnostics for reading it. Second, the artificial censoring is only ignorable given the variables in the initiation model. Here the model is correct by construction; in a registry it is a Super Learner fit on everything recorded before the decision, and it is the weakest link in the analysis.
 
 
 ## Mapping continuous records onto a time grid
@@ -260,13 +261,13 @@ Discretized variables come in three kinds, and keeping them straight is most of 
 
 | Kind | Derived from | Examples |
 |---|---|---|
-| **Status at the start of the interval** | The record as it stood at the boundary | On treatment or not, comorbidity history, censoring status |
+| **Status at the start of the interval** | The record as it stood at the opening boundary | On treatment or not, comorbidity history, censoring status |
 | **Summary within the interval** | Everything timestamped inside the window | Mean blood glucose, number of contacts, cumulative dose |
 | **Status at the end of the interval** | The record as it stood at the closing boundary | Event occurrence, laboratory value at the visit |
 
 : Three ways a continuous record becomes a node in a discrete-time analysis {#tbl-discretization-kinds}
 
-Variables of the same kind, inside the same interval, have no ordering in the discretized data even though they had one in real time. If two concurrent variables are adjusted for each other and the true order runs the other way, the analysis conditions on a consequence of the very thing it is trying to estimate. The bias runs toward the null and it is invisible in any diagnostic that only looks at the wide dataset.
+Variables of the same kind, inside the same interval, have no ordering in the discretized data even though they had one in real time. If two concurrent variables are adjusted for each other and the true order runs the other way, the analysis conditions on a consequence of the very thing it is trying to estimate. The resulting bias can go in either direction, and it is invisible in any diagnostic that only looks at the wide dataset.
 
 Two practical recommendations follow.
 
@@ -287,7 +288,7 @@ The estimand table of @sec-estimand says what to estimate. A design table says w
 | Comparator | Initiators of the active comparator | Confounding is between two drugs, not treated versus untreated |
 | Grace period | Initiation within 6 months of eligibility | Clone-censor-weight, initiation model prespecified |
 | Time grid | 6-month windows, covariates lagged one window | Cannot resolve changes within a window |
-| Follow-up ends | 24 months, death, or emigration | Administrative censoring assumed independent given covariates |
+| Follow-up ends | 24 months, death, or emigration | Loss to follow-up by emigration assumed independent given covariates |
 
 : A design table for the running case study {#tbl-design-table}
 
@@ -297,7 +298,7 @@ The estimand table of @sec-estimand says what to estimate. A design table says w
 <details>
 <summary><strong>Q1. A reviewer objects that cloning each patient into both arms "double counts" the data and will understate the standard errors. Are they right?</strong></summary>
 
-They are right about the variance and wrong about the bias. The point estimate is not double counted in any meaningful sense: each clone contributes follow-up only while it remains compatible with its arm's protocol, and the weights correct for the selection that censoring induces. The variance is a real problem, because the clones from one patient are the same person and their contributions are correlated. Use a robust sandwich variance clustered on patient, or a nonparametric bootstrap that resamples patients rather than clones. Reporting a naive model-based standard error would indeed be too narrow.
+They are right that the variance needs care and wrong about the bias. The point estimate is not double counted in any meaningful sense: each clone contributes follow-up only while it remains compatible with its arm's protocol, and the weights correct for the selection that censoring induces. The variance is a real problem, because the clones from one patient are the same person and their contributions are correlated. Use a robust sandwich variance clustered on patient, or a nonparametric bootstrap that resamples patients rather than clones and refits the initiation model in each replicate. A naive model-based standard error is not valid here, and it can be too narrow or too wide.
 
 </details>
 
@@ -309,9 +310,9 @@ How many patients survive the criterion, and who they are. A 60-month washout re
 </details>
 
 <details>
-<summary><strong>Q3. In the discretization example, why does putting the window-2 HbA1c and window-2 treatment status in the wrong order bias the estimate toward the null rather than away from it?</strong></summary>
+<summary><strong>Q3. In the discretization example, when does putting the window-2 HbA1c and window-2 treatment status in the wrong order bias the estimate toward the null?</strong></summary>
 
-Treating a consequence of treatment as though it were a confounder means adjusting for part of the causal pathway. The drug lowers HbA1c, HbA1c predicts the outcome, and conditioning on it blocks that route from treatment to outcome. What remains is the effect not mediated by the adjusted variable, which is smaller than the total effect and is reported as though it were the total. This is the same mechanism as the treatment-confounder feedback problem of @sec-longitudinal-confounding, arriving through the time grid rather than through the choice of adjustment set.
+Treating a consequence of treatment as though it were a confounder means adjusting for part of the causal pathway. The drug lowers HbA1c, HbA1c predicts the outcome, and conditioning on it blocks that route from treatment to outcome. What remains is the effect not mediated by the adjusted variable, reported as though it were the total. That remainder is smaller than the total effect when the drug's other effects on the outcome run the same way as its effect through HbA1c; if they run the opposite way, or if HbA1c and the outcome share causes that the data do not record, the bias can go either way. This is the same mechanism as the treatment-confounder feedback problem of @sec-longitudinal-confounding, arriving through the time grid rather than through the choice of adjustment set.
 
 </details>
 
@@ -323,8 +324,8 @@ Treating a consequence of treatment as though it were a confounder means adjusti
 - @suissa2008immortal is the standard account of immortal time bias in pharmacoepidemiology.
 - @hernan2016specifying shows how writing the target trial protocol prevents immortal time bias by construction; @hernan2016target is the companion on emulation.
 - @cain2010when introduces the grace-period regime and its estimation; @maringe2020trial is a worked clone-censor-weight analysis with code-level detail.
-- @danaei2013statins demonstrates sequential trial emulation across repeated eligibility.
-- @hernan2008observational re-analyses the hormone therapy question as an emulated trial and recovers the trial result.
+- @danaei2013statins uses sequential trial emulation across repeated eligibility.
+- @hernan2008observational reanalyzes the hormone therapy question as an emulated trial and recovers the trial result.
 - @rubin2007design argues for separating design from analysis, which is the principle behind masking the outcome while these decisions are made.
 - @wang2023longitudinal develops targeted estimation for longitudinal registry data with time-varying nodes, the setting the time-grid discussion assumes.
 - @martinussen2022causality explains what the Cox model with time-dependent covariates does and does not estimate.

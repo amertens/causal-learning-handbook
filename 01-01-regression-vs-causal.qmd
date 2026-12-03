@@ -8,7 +8,7 @@ format: html
 
 Most observational studies start with a causal question: does treatment A reduce the risk of outcome Y compared to treatment B? Researchers typically reach for a familiar tool. They fit a Cox proportional hazards model, adjust for available confounders, and interpret the hazard ratio as the answer. This workflow is so common that it can feel like the *only* workflow.
 
-Two distinct problems lurk in this approach. First, the regression model may be **misspecified**: the wrong functional form, missing interactions, or omitted confounders can bias the coefficient. Second, and more fundamentally, even a perfectly specified model may answer the **wrong question**. A conditional hazard ratio from a Cox model is not the same quantity as "the causal effect of treatment on 3-year risk." The hazard ratio is a conditional, instantaneous rate measure, and it does not translate directly to a population-level risk difference or a survival probability contrast. The causal question you care about may not correspond to any single regression coefficient.
+Two distinct problems lurk in this approach. First, the regression model may be **misspecified**: the wrong functional form or missing interactions can bias the coefficient. Second, and more seriously, even a perfectly specified model may answer the **wrong question**. A conditional hazard ratio from a Cox model is not the same quantity as "the causal effect of treatment on 3-year risk." The hazard ratio is a conditional, instantaneous rate measure, and it does not translate directly to a population-level risk difference or a survival probability contrast. The causal question you care about may not correspond to any single regression coefficient.
 
 Regression stays a useful building block. What these two problems call for is a more deliberate analytic workflow: a **Causal Roadmap** [@petersen2014causal; @dang2023causal]. The Roadmap starts with a clearly defined causal question, specifies a target estimand on a meaningful scale (the risk difference, say, or the restricted mean survival time difference), and then chooses an estimation strategy that targets it directly.
 
@@ -23,7 +23,7 @@ This chapter uses a concrete clinical example to show where the standard regress
 - Explain why the Causal Roadmap and modern estimators (g-computation, IPTW, TMLE) are needed
 :::
 
-*Causal conclusions require identification assumptions (consistency, exchangeability, positivity) that no statistical method can verify from data alone.*
+*Causal conclusions require identification assumptions (consistency, exchangeability, positivity). You can assess positivity from the data, but no statistical method can verify consistency or exchangeability from data alone.*
 
 ```{r}
 #| include: false
@@ -42,7 +42,7 @@ Multivariable regression has long been the standard tool in observational resear
 
 If you've been trained to read an adjusted regression coefficient as "the effect of X on Y, holding all else equal," you're in good company. But that reading smuggles in causal language the model itself cannot justify. The coefficient tells you about the **conditional association** within strata defined by the other variables in the model. Whether that association equals a causal effect depends on assumptions regression alone cannot verify.
 
-The **table-2 fallacy** [@westreich2013table2] occurs when analysts read multiple coefficients from a single regression as if each estimates a separate causal effect. Each coefficient in a multivariable regression has its own set of confounders, mediators (variables on the causal path from that variable to the outcome, so adjusting for them removes part of the effect), and colliders. A model that is correctly specified for the causal effect of treatment on the outcome can, at the same time, produce a biased coefficient for a covariate in that same model. Treating every coefficient as causal is a common and consequential error in applied work. One reason a covariate's coefficient need not be causal is **collider bias**. A collider is a variable influenced by two others (for example, by both the treatment and the outcome, or by their causes), and conditioning on it opens a spurious association between those two. Because regression conditions on every variable it includes, adding a collider to the model can manufacture a coefficient that reflects nothing but the induced selection.
+The **table-2 fallacy** [@westreich2013table2] occurs when analysts read multiple coefficients from a single regression as if each estimates a separate causal effect. Each coefficient in a multivariable regression has its own set of confounders, mediators (variables on the causal path from that variable to the outcome, so adjusting for them removes part of the effect), and colliders. A model that is correctly specified for the causal effect of treatment on the outcome can, at the same time, produce a biased coefficient for a covariate in that same model. Treating every coefficient as causal is a common and consequential error in applied work. One reason a covariate's coefficient need not be causal is **collider bias**. A collider is a variable influenced by two others (for example, by both the treatment and the outcome, or by their causes), and conditioning on it opens a spurious association between those two. Because regression conditions on every variable it includes, adding a collider to the model can manufacture a coefficient that reflects nothing but the association induced by conditioning on the collider.
 
 ### Motivating example: HAART and HIV mortality
 
@@ -65,7 +65,7 @@ We adjust for age, sex, and baseline (square-root) CD4 count using a Cox model:
 
 :::{.callout-warning}
 ## A simplification with a known cost: immortal time
-This point-treatment analysis defines treatment as "ever initiated HAART during follow-up" and then analyzes it as if it were a baseline exposure. Because `haartind` is an absorbing event collapsed to a single label, patients counted as initiators are guaranteed to have survived until their initiation time. This induces **immortal time bias** [@suissa2008immortal] by construction, the error @sec-roadmap and @sec-design-time-zero teach you to avoid. We accept it here only to demonstrate estimator mechanics on one familiar dataset. Answering this question without bias requires the longitudinal g-methods in Part III. See the [case study caveat](00-case-study.qmd#cohort-summary-of-baseline-characteristics) for the full statement.
+This point-treatment analysis defines treatment as "ever initiated HAART during follow-up" and then analyzes it as if it were a baseline exposure. Because `ever_haart` collapses an absorbing event (HAART initiation, recorded as `haartind` in the longitudinal data) to a single label, patients counted as initiators are guaranteed to have survived until their initiation time. This induces **immortal time bias** [@suissa2008immortal] by construction, the error @sec-roadmap and @sec-design-time-zero teach you to avoid. We accept it here only to demonstrate estimator mechanics on one familiar dataset. Part III avoids that bias by comparing well-defined treatment strategies, using longitudinal methods that respect treatment timing. See the [case study caveat](00-case-study.qmd#cohort-summary-of-baseline-characteristics) for the full statement.
 :::
 
 ```{r}
@@ -85,10 +85,10 @@ The adjusted hazard ratio for `ever_haart` gives an instantaneous rate ratio for
 
 The Cox hazard ratio does not answer that question. It is a **conditional, instantaneous rate ratio** that:
 
-- Assumes **proportional hazards** (the treatment effect is constant over time), an assumption often violated in practice.
-- Is **non-collapsible** [@greenland1999collapsibility]: the conditional hazard ratio (HR) and the marginal HR differ even without confounding, so the coefficient has no straightforward population-level interpretation.
+- Assumes **proportional hazards** (the hazard ratio is constant over time), an assumption often violated in practice.
+- Is **non-collapsible** [@greenland1999collapsibility]: the conditional hazard ratio (HR) and the marginal HR can differ even without confounding, so the coefficient has no straightforward population-level interpretation.
 - Does not translate to a risk difference or survival probability contrast without extra computation.
-- Is confounded by indication in observational HIV data: sicker patients (lower CD4) were more likely to start HAART, so the unadjusted association conflates the drug's benefit with baseline severity. We return to this in the longitudinal section below.
+- Shares confounding by indication with the g-computation estimate below: sicker patients (lower CD4 at the time) were more likely to start HAART, so adjusting for baseline CD4 alone does not separate any effect of the drug from severity. We return to this in the longitudinal section below.
 
 In later chapters, we introduce **longitudinal TMLE (L-TMLE)**, which directly estimates causal survival curves and risk differences at specific time points without relying on the proportional hazards assumption.
 :::
@@ -117,7 +117,7 @@ where W represents the measured confounders and A is the treatment. This express
 Misspecification bias is **silent**. A regression with the wrong functional form still produces coefficients and p-values, with no warning. This is what motivates semiparametric estimators such as TMLE with machine learning [@vanderLaan2006tmle; @bang2005doubly], which relax parametric assumptions.
 :::
 
-Compare the Cox approach to g-computation, which targets the marginal risk difference for mortality over follow-up. Both models are fit on the *same* data and adjust for the *same* confounders. The only thing that changes is what we ask the fitted model to report.
+Compare the Cox approach to g-computation, which targets the marginal risk difference for mortality over follow-up. Both models are fit on the *same* data and adjust for the *same* confounders. They differ in the outcome they model and in what we ask them to report: the Cox model uses each person's time to death or censoring, while the logistic model uses only whether a death was recorded.
 
 ```{r}
 # G-computation: fit a logistic outcome model, then standardize
@@ -137,11 +137,11 @@ risk_ratio <- risk1 / risk0
 cox_hr <- exp(coef(cox_model)["ever_haart"])
 ```
 
-G-computation predicts counterfactual outcomes for every person under treatment and under control, then averages the difference. The result is a **marginal risk difference**, a population-level quantity that speaks directly to decisions, unlike the conditional hazard ratio from the Cox model. Because this logistic model treats death as a simple binary outcome, it ignores differences in time at risk and censoring. Read it as the marginal risk of death over the observed follow-up, not as a cumulative-incidence curve; the censoring-aware version is the survival analysis of @sec-tte-competing. Placing the two side by side makes the gap concrete.
+G-computation predicts counterfactual outcomes for every person under treatment and under control, then averages the difference; epidemiologists call this standardization. The result is a **marginal risk difference**, a population-level quantity that speaks directly to decisions, unlike the conditional hazard ratio from the Cox model. Because this logistic model treats death as a simple binary outcome, it ignores differences in time at risk and censoring. Read it as the marginal risk of death over the observed follow-up, not as a cumulative-incidence curve; the censoring-aware version is the survival analysis of @sec-tte-competing. Placing the two side by side makes the gap concrete.
 
 ```{r}
 #| label: tbl-cox-vs-gcomp
-#| tbl-cap: "The same data and the same confounders, two different estimands. The Cox hazard ratio lives on an instantaneous rate scale and does not translate into how many deaths a treatment policy would avert; the g-computation contrasts live on the risk scale and do."
+#| tbl-cap: "Adjusted Cox hazard ratio for ever versus never initiating HAART, and g-computation estimates of the marginal risk of death over the observed follow-up if everyone versus no one initiated HAART, in the simulated HAART cohort. Both models adjust for age, sex, and square-root baseline CD4 count."
 #| code-fold: true
 data.frame(
   Quantity = c(
@@ -169,7 +169,7 @@ data.frame(
 
 ```{r}
 #| label: fig-cox-vs-gcomp
-#| fig-cap: "Two answers to one question, from one dataset. The g-computation bars show the marginal risk of death over the observed follow-up the population would experience if *everyone* versus *no one* initiated HAART; the gap between them is the causal risk difference a clinician can act on. The Cox model fit to the very same data returns only the single hazard ratio in the subtitle, a conditional rate ratio that cannot be read off the risk axis at all."
+#| fig-cap: "Two estimands from one dataset. Bars show g-computation estimates of the marginal risk of death over the observed follow-up in the simulated HAART cohort if *everyone* versus *no one* initiated HAART. The estimates come from a logistic model of death on HAART, age, sex, and square-root baseline CD4 count; the label between the bars gives the risk difference, everyone minus no one. The subtitle gives the hazard ratio from a Cox model fit to the same data with the same covariates. No confidence intervals are shown."
 #| code-fold: true
 #| fig-width: 7
 #| fig-height: 4
@@ -188,7 +188,7 @@ ggplot(gcomp_df, aes(strategy, risk, fill = strategy)) +
   geom_text(aes(label = sprintf("%.1f%%", 100 * risk)), vjust = -0.5, size = 4) +
   annotate(
     "label", x = 1.5, y = max(gcomp_df$risk) * 1.18,
-    label = sprintf("Causal risk difference\n%+.1f per 100", 100 * risk_diff),
+    label = sprintf("Risk difference\n%+.1f per 100", 100 * risk_diff),
     size = 3.5, label.size = 0
   ) +
   scale_y_continuous(
@@ -208,13 +208,13 @@ ggplot(gcomp_df, aes(strategy, risk, fill = strategy)) +
   theme(plot.title.position = "plot")
 ```
 
-The Cox model and the logistic g-computation are fit on the same data, yet they answer different questions. The hazard ratio is a conditional, instantaneous rate ratio; it does not tell us how many deaths HAART would avert, and it is non-collapsible, so the conditional HR differs from the marginal HR even without confounding. The g-computation risk difference $E[Y(1)] - E[Y(0)]$ is **negative** here because HAART is protective. @fig-cox-vs-gcomp and @tbl-cox-vs-gcomp print a value of `r sprintf("%+.1f", 100*risk_diff)` per 100. Initiating HAART in everyone, compared with no one, *lowers* the risk of death over follow-up by about `r sprintf("%.1f", abs(100*risk_diff))` per 100. Read the other way round, about `r sprintf("%.1f", abs(100*risk_diff))` more people per 100 would have died had no one been initiated on HAART compared with everyone. That is the kind of number patients and clinicians need to make decisions.
+The Cox model and the logistic g-computation are fit on the same data, yet they answer different questions. The hazard ratio is a conditional, instantaneous rate ratio; it does not tell us how many deaths HAART would avert, and it is non-collapsible, so the conditional HR can differ from the marginal HR even without confounding. The g-computation risk difference $E[Y(1)] - E[Y(0)]$ is **negative** in this simulated snapshot, but that sign is not evidence that HAART is protective: immortal time bias alone could produce it. @fig-cox-vs-gcomp and @tbl-cox-vs-gcomp print a value of `r sprintf("%+.1f", 100*risk_diff)` per 100. Read literally, the estimate says that initiating HAART in everyone, compared with no one, *lowers* the risk of death over follow-up by about `r sprintf("%.1f", abs(100*risk_diff))` per 100. Read the other way round, about `r sprintf("%.1f", abs(100*risk_diff))` more people per 100 would have died had no one been initiated on HAART compared with everyone. That is the kind of number patients and clinicians need to make decisions.
 
 ### Longitudinal failure: treatment-confounder feedback
 
 The point-treatment analysis above already shows that the *estimand* matters. The HAART setting also illustrates a deeper, structural problem that no choice of point-treatment estimator can fix. In the longitudinal HAART data, CD4 count is measured at each visit and used to guide treatment decisions. But CD4 is itself affected by prior treatment, since HAART improves CD4 counts. This creates **treatment-confounder feedback**: the same variable (CD4) is at once a confounder of future treatment and a consequence of past treatment.
 
-Standard regression faces an impossible choice here. If you do not adjust for time-varying CD4, you leave confounding of future treatment decisions unaddressed. If you do adjust for it, you block part of the causal pathway from HAART through improved CD4 to reduced mortality. Neither approach gives a consistent estimate of the total treatment effect. No choice of covariates or functional form fixes this; it is a structural limitation of regression applied to longitudinal data with feedback.
+Standard regression faces an impossible choice here. If you do not adjust for time-varying CD4, you leave confounding of future treatment decisions unaddressed. If you do adjust for it, you block part of the causal pathway from HAART through improved CD4 to reduced mortality. Neither approach gives a consistent estimate of the total treatment effect. No choice of covariates or functional form fixes this; it is a structural limitation of a single regression model fit to longitudinal data with feedback.
 
 The g-methods developed in this handbook (g-computation and IPTW with marginal structural models), and longitudinal TMLE, a doubly robust estimator of the same quantity, were designed for this structure. We return to the longitudinal HAART data in the [Running Case Study](00-case-study.qmd) and develop the necessary methods in Part III.
 
@@ -223,10 +223,10 @@ The g-methods developed in this handbook (g-computation and IPTW with marginal s
 :::{.callout-tip}
 ## Key takeaways
 
-- **Regression is not inherently causal.** It estimates conditional associations under strong model assumptions.
+- **Regression is not causal on its own.** It estimates conditional associations under strong model assumptions.
 - **Causal inference starts with a question, not a model.** Define your causal question and target estimand (for example, the ATE on the risk difference scale) *before* choosing an analytic method.
 - **The counterfactual framework clarifies what we want to estimate.** Y(1), Y(0), and the ATE give precise, model-free definitions of causal effects.
-- **G-computation, IPTW, and TMLE estimate marginal causal effects.** These methods target the population-level quantity defined by the g-computation formula instead of relying on regression coefficients that conflate the estimand with the model [@smith2023systematic].
+- **Under the identification assumptions, g-computation, IPTW, and TMLE estimate marginal causal effects.** These methods target the population-level quantity defined by the g-computation formula instead of relying on regression coefficients that conflate the estimand with the model [@smith2023systematic].
 - **The hazard ratio from Cox regression is not the ATE.** Hazard ratios are conditional, instantaneous rate measures that do not translate directly to risk differences. For epidemiologists moving from traditional regression to causal inference methods, this may be the single most important distinction.
 :::
 
@@ -235,10 +235,10 @@ The g-methods developed in this handbook (g-computation and IPTW with marginal s
 <details>
 <summary><strong>Q1. Why can't you interpret an adjusted logistic regression coefficient as the ATE?</strong></summary>
 
-The adjusted coefficient from logistic regression is a **conditional log-odds ratio**. It describes the association between treatment and outcome within strata defined by the covariates in the model. This differs from the ATE (a marginal risk difference) in at least two ways. First, the odds ratio is **non-collapsible**: even without confounding, a conditional odds ratio and a marginal odds ratio will differ, so you cannot read the coefficient as a population-level summary. Second, the coefficient lives on the log-odds scale, not the probability scale, so it is not a risk difference and cannot be converted into one without knowing the baseline risk in each covariate stratum. To recover the ATE from the same logistic model, you predict each person's outcome probability under $A=1$ and under $A=0$, then average those predictions over the covariate distribution. That averaging step is g-computation. The bare coefficient skips it, so it answers a conditional, log-odds-scale question, whereas the ATE is a marginal, risk-difference question.
+The adjusted coefficient from logistic regression is a **conditional log-odds ratio**. It describes the association between treatment and outcome within strata defined by the covariates in the model. This differs from the ATE (a marginal risk difference) in at least two ways. First, the odds ratio is **non-collapsible**: even without confounding, a conditional odds ratio and a marginal odds ratio can differ, so you cannot read the coefficient as a population-level summary. Second, the coefficient lives on the log-odds scale, not the probability scale, so it is not a risk difference and cannot be converted into one without knowing the baseline risk in each covariate stratum. To recover the ATE from the same logistic model, you predict each person's outcome probability under $A=1$ and under $A=0$, then average those predictions over the covariate distribution. That averaging step is g-computation. The bare coefficient skips it, so it answers a conditional, log-odds-scale question, whereas the ATE is a marginal, risk-difference question.
 
 </details>
 
 ## What comes next
 
-Now that you see why regression coefficients are not causal effects, the next chapter introduces the **Causal Roadmap**: a structured workflow that turns a scientific question into a defensible analysis plan, from question definition through estimation and interpretation.
+Now that you see why regression coefficients are not, in general, causal effects, the next chapter introduces the **Causal Roadmap**: a structured workflow that turns a scientific question into a defensible analysis plan, from question definition through estimation and interpretation.

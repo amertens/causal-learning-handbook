@@ -31,6 +31,9 @@ dir_create(workshop_dir)
 # session and break every later chunk that uses them. Each tagged chunk is
 # therefore emitted twice: an editable {webr-r} cell for the reader, and a
 # hidden {r} copy that still runs so the rest of the chapter computes.
+# A chunk labelled fig-* or tbl-* is a numbered float that @fig-/@tbl- references
+# point to. Its {r} copy keeps the label and caption and drops only the code
+# (echo: false), so the float renders under the WebR cell and references resolve.
 convert_interactive <- function(lines) {
   out <- character()
   converted <- 0L
@@ -50,10 +53,18 @@ convert_interactive <- function(lines) {
 
     if (any(grepl("^#\\|\\s*interactive:\\s*true\\s*$", opts))) {
       keep <- opts[!grepl("^#\\|\\s*(interactive|label|code-fold|include|echo):", opts)]
+      is_float <- any(grepl("^#\\|\\s*label:\\s*(fig|tbl)-", opts))
+      if (is_float) {
+        keep <- keep[!grepl("^#\\|\\s*(fig|tbl)-", keep)]
+        executed <- c(opts[!grepl("^#\\|\\s*(interactive|code-fold|include|echo):", opts)],
+                      "#| echo: false")
+      } else {
+        executed <- "#| include: false"
+      }
       out <- c(out,
                "```{webr-r}", keep, body, "```",
                "",
-               "```{r}", "#| include: false", body, "```")
+               "```{r}", executed, body, "```")
       converted <- converted + 1L
     } else {
       out <- c(out, open_line, opts, body, "```")

@@ -20,7 +20,7 @@ knitr::opts_chunk$set(
 
 A laboratory value is missing from a registry because nobody ordered the test. Somebody decided not to order it, and in a health system that decision is rarely random: a patient with diabetes gets another HbA1c when the disease looks like it is moving, and a patient who is stable waits six months. The measurement process is itself a response to the patient's state, which makes missingness in registry data informative by default rather than by exception.
 
-This chapter separates three things that analyses routinely run together, then works through the last of them, missing data, and its close relative, measurement error.
+This chapter separates three things that analyses routinely run together (@tbl-three-gaps), then works through the last of them, missing data, and its close relative, measurement error.
 
 ::: {.callout-note}
 ## Learning objectives
@@ -51,23 +51,23 @@ The MCAR, MAR, and MNAR taxonomy is useful for classifying an answer and poor at
 
 Write $R = 1$ when a variable is recorded. Then missingness is ignorable given a set of variables $V$ when $R$ is independent of the missing value conditional on $V$, and the analytic question becomes: which recorded variables would have to be in $V$ for that to hold? In registry work the realistic answers usually include the outcome, or something that predicts it, because the tests that get ordered are the tests a worried clinician orders.
 
-That has a consequence analysts often resist. If the reason a covariate is missing depends on the outcome, then the outcome has to appear in the imputation model. Leaving it out to avoid "using the outcome to make up exposure data" produces the very bias it was meant to prevent, as the worked example below shows.
+That has a consequence analysts often resist. If the reason a covariate is missing depends on the outcome, then the outcome has to appear in the imputation model. Leaving it out to avoid "using the outcome to make up covariate data" produces the very bias it was meant to prevent, as the worked example below shows.
 
 ::: {.callout-tip}
 ## The visit process carries information
-A missingness indicator is a poor repair and a good predictor. Whether a test was ordered, how many contacts a patient had in the window, and how long since the last measurement all describe the clinician's assessment, which is otherwise unrecorded. Put those variables in the nuisance models. Do not mistake putting them there for having removed the bias.
+A missingness indicator is a poor repair and a good predictor. Whether a test was ordered, how many contacts a patient had in the window, and how long since the last measurement all describe the clinician's assessment, which is otherwise unrecorded. Put those variables in the model for whether a value is recorded, and in the treatment and outcome models only if they were measured before time zero. Do not mistake putting them there for having removed the bias.
 :::
 
 
 ## Three repairs
 
-**Complete-case analysis** drops rows with any missing value. It is unbiased when the probability of being complete does not depend on the outcome given the variables in the analysis model, which is a narrower condition than most papers that use it acknowledge. Its real cost in registry data is that completeness across ten covariates is rare, so the analysis quietly restricts to the most heavily investigated patients.
+**Complete-case analysis** drops rows with any missing value. It gives unbiased regression coefficients when the probability of being complete does not depend on the outcome given the variables in the analysis model. A marginal effect such as the average treatment effect also needs the complete cases to have the same covariate distribution as the full cohort, which is a narrower condition than most papers that use it acknowledge. Its real cost in registry data is that completeness across ten covariates is rare, so the analysis quietly restricts to the most heavily investigated patients.
 
-**Multiple imputation** models the missing values, draws several completed datasets, analyzes each, and pools. It handles covariate missingness well and needs the imputation model to be compatible with the analysis model. With a flexible machine-learning estimator downstream, that compatibility is hard to guarantee, and the pooled variance from Rubin's rules can be wrong in either direction.
+**Multiple imputation** models the missing values, draws several completed datasets, analyzes each, and pools. It handles covariate missingness well and needs the imputation model to be compatible with the analysis model. With a flexible machine-learning estimator downstream, that compatibility is hard to guarantee, and the pooled variance from Rubin's rules, which combine the variance within each completed dataset with the variance of the estimates across datasets, can be wrong in either direction.
 
 **Weighting** models the missingness instead of the values. Each complete record is upweighted by the inverse probability that it was complete, which reconstructs the population the complete cases were drawn from. This fits targeted learning naturally, because the missingness mechanism becomes one more nuisance function to estimate with Super Learner, and the missingness indicator becomes a node in the longitudinal factorization alongside treatment and censoring.
 
-The fourth option is to change the question. If the estimand is "what would the effect have been had every patient been measured on schedule", then the measurement indicator is something to intervene on, not adjust for. That target is a controlled direct effect with respect to the measurement process, and it is well defined, estimable by the same longitudinal machinery as any other intervention node, and often closer to what a health system can act on. A policy of "measure HbA1c every six months" is implementable in a way that "know everyone's HbA1c" is not.
+The fourth option is to change the question. If the estimand is "what would the effect have been had every patient been measured on schedule", then the measurement indicator is something to intervene on, not adjust for. That target is a controlled direct effect with respect to the measurement process (the effect of treatment when everyone is measured on the same schedule), and it is well defined, estimable by the same longitudinal machinery as any other intervention node, and often closer to what a health system can act on. A policy of "measure HbA1c every six months" is implementable in a way that "know everyone's HbA1c" is not.
 
 ### What goes wrong, in numbers
 
@@ -141,8 +141,8 @@ imp_noY <- mice(base, m = m, predictorMatrix = pm, printFlag = FALSE, seed = 5)
 imp_Y <- mice(base, m = m, printFlag = FALSE, seed = 5)
 
 results <- data.frame(
-  Method = c("Truth (full data)", "Complete case", "MI, outcome excluded",
-             "MI, outcome included", "Inverse probability weighting"),
+  Method = c("Truth (full data)", "Complete case", "Multiple imputation, outcome excluded",
+             "Multiple imputation, outcome included", "Inverse probability weighting"),
   Estimate = c(truth, est_cc, pool_gcomp(imp_noY, m), pool_gcomp(imp_Y, m), est_ipw))
 results$Bias <- results$Estimate - truth
 knitr::kable(results, digits = 4, align = "lrr")
@@ -160,14 +160,14 @@ ggplot(plot_df, aes(reorder(Method, Estimate), Estimate)) +
   annotate("text", x = 0.7, y = truth, label = "truth", vjust = -0.7,
            colour = "#d95f02", size = 3.2) +
   coord_flip() +
-  labs(x = NULL, y = "Estimated risk difference",
-       title = "Handling a confounder that is recorded more often when patients do badly") +
+  labs(x = NULL, y = "Risk difference (treated minus untreated)",
+       title = "Handling a partially recorded confounder") +
   theme_minimal()
 ```
 
-The two failing methods fail in opposite directions. Complete-case analysis overstates the benefit by about a third: the recorded patients are disproportionately the ones who did badly, so the complete cases have a higher baseline risk, and the same relative effect becomes a larger risk difference. The imputation that withholds the outcome understates it by about a quarter, because imputing severity without reference to the outcome flattens the severity-outcome association the analysis then adjusts for. There is no conservative default to fall back on: the direction of the error is a property of the mechanism, not of the method.
+The two failing methods fail in opposite directions. Complete-case analysis overstates the benefit by about `r round(100 * (est_cc - truth) / truth)`%: the recorded patients are disproportionately the ones who did badly, so the complete cases have a higher baseline risk, and the same relative effect becomes a larger risk difference. The imputation that withholds the outcome understates it by about a quarter, because imputing severity without reference to the outcome flattens the severity-outcome association the analysis then adjusts for. There is no conservative default to fall back on: the direction of the error depends on the mechanism and the method together.
 
-The weighting estimator and the outcome-aware imputation both land on the truth, because both use the fact that being recorded depends on $X$ and $Y$.
+The weighting estimator and the imputation that includes the outcome both land on the truth, because both use the fact that being recorded depends only on $X$ and $Y$.
 
 This example was built so that the missingness mechanism is recoverable. When the probability of recording a value depends on the value itself, and nothing observed stands in for it, no method in the table is unbiased, and the defensible analysis reports a range across plausible mechanisms instead of a point estimate.
 
@@ -178,7 +178,7 @@ Missing data is the extreme case of a more general problem: the recorded value i
 
 ### A mismeasured confounder leaves residual confounding
 
-Adjusting for a noisy version of a confounder removes only part of the confounding. The amount left over depends on how noisy the proxy is, and the relationship is steep enough to matter at reliabilities that sound acceptable.
+Adjusting for a noisy version of a confounder removes only part of the confounding. The amount left over depends on how noisy the proxy is, and the relationship is steep enough to matter at reliabilities (the share of the proxy's variance that comes from the true confounder) that sound acceptable.
 
 ```{r}
 #| label: meas-error
@@ -217,7 +217,7 @@ ggplot(curve_df, aes(reliability, estimate)) +
   annotate("text", x = 0.25, y = true_ate, label = "true effect", vjust = -0.7,
            colour = "#d95f02", size = 3.2) +
   labs(x = "Reliability of the measured confounder (share of variance that is signal)",
-       y = "Estimated risk difference",
+       y = "Risk difference (treated minus untreated)",
        title = "Residual confounding from a noisy adjustment variable") +
   theme_minimal()
 ```
@@ -284,7 +284,7 @@ Yes, and by a predictable amount. The attenuation factor is $Se + Sp - 1 = 0.69$
 - @daniel2012missing and @mohan2021graphical treat missingness as a node in a causal graph, which is the framing used here.
 - @seaman2013review compares inverse probability weighting with imputation for missing data.
 - @robins1994estimation develops the weighted estimating-equation approach that the weighting estimator above specializes.
-- @hernan2004selection explains why conditioning on a variable affected by treatment, including a completeness indicator, induces selection bias.
+- @hernan2004selection explains why conditioning on a common effect of treatment and outcome, or of their causes, induces selection bias, and a completeness indicator can be such a variable.
 - @carroll2006measurement is the book-length treatment of measurement error in nonlinear models.
 - @edwards2015allyourdata reframes measurement error inside the potential-outcomes framework, which makes the connection to missing data explicit.
 - @vanderweele2017evalue and the quantitative bias analysis tools in @sec-sensitivity-analysis quantify how far an estimate would have to move.
