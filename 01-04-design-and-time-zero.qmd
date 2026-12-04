@@ -27,7 +27,7 @@ In a randomized trial, time zero comes with the design. Someone consents, someon
 - Explain why prevalent users bias a comparison and what the new-user design fixes
 - Choose an active comparator and say what estimand a matched control group actually delivers
 - Set washout and lookback windows, and handle patients who become eligible more than once
-- Build a grace period into the protocol and estimate it with clone-censor-weight
+- Build a grace period into the protocol and estimate it with clone-censor-weight, which copies each patient into every arm their records still allow
 - Map continuous registry records onto a time grid without reversing causal order
 :::
 
@@ -66,7 +66,7 @@ Patients often begin the two drugs of a combination on different days. For a stu
 
 A patient can meet the eligibility criteria repeatedly. Consider a protocol requiring no prescriptions in the previous five years, and a patient prescribed the drug at ages 36, 46, and 56. All three prescriptions qualify as an initiation, so the protocol gives the patient three possible times zero and the analysis has to choose among them. Three conventions are in common use, and each of them costs something.
 
-Taking every eligible moment maximizes the sample size, and it departs from the target trial, because no real trial enrolls the same person three times. Rows from the same patient are correlated, and a patient's later entries are conditioned on having survived their earlier ones.
+Taking every eligible moment maximizes the sample size, and it departs from the target trial, the hypothetical randomized trial whose protocol the analysis is written to follow (@sec-roadmap), because no real trial enrolls the same person three times. Rows from the same patient are correlated, and a patient's later entries are conditioned on having survived their earlier ones.
 
 Taking the first eligible moment gives one time zero per patient, and it distorts the covariate distribution in a way that is easy to miss. A criterion of age over 50 will assign age 50 to most of the cohort, because the first moment a patient satisfies an age threshold is the moment they cross it. If the treated arm is not concentrated at the threshold in the same way, the two arms are not comparable on age even after adjustment.
 
@@ -83,7 +83,7 @@ A window, however, creates a problem for the analysis. Suppose a patient is clas
 
 @sec-roadmap works through the same bias as it arose in the statin literature. The question here is what to do about it when the protocol needs a grace period.
 
-Clone-censor-weight is the standard answer [@hernan2016specifying; @cain2010when; @maringe2020trial]. At time zero every patient is still compatible with every arm, because no patient has yet had the chance either to initiate or to decline. The procedure therefore assigns every patient to every arm, and then censors each copy at the moment the patient's records stop being consistent with that arm's protocol. The copy in the "initiate within the grace period" arm is censored at the end of the grace period if the patient has not initiated by then. The copy in the "do not initiate" arm is censored on the day the patient initiates. This artificial censoring is informative, because the patients who initiate differ from those who do not, so the remaining follow-up is weighted by the inverse probability of not yet having been censored (inverse probability of censoring weighting).
+Clone-censor-weight is the standard answer [@hernan2016specifying; @cain2010when; @maringe2020trial]. At time zero every patient is still compatible with every arm, because no patient has yet had the chance either to initiate or to decline. The procedure therefore assigns every patient to every arm, and then censors each copy at the moment the patient's records stop being consistent with that arm's protocol. The copy in the "initiate within the grace period" arm is censored at the end of the grace period if the patient has not initiated by then. The copy in the "do not initiate" arm is censored at the start of the month in which the patient initiates. This artificial censoring is informative, because the patients who initiate differ from those who do not. The remaining follow-up is therefore weighted by the inverse probability of not yet having been censored, a device called inverse probability of censoring weighting, built on the same reasoning as the treatment weights of @sec-iptw.
 
 A patient who dies on day 10 without initiating dies in both arms, and that is what removes the bias. Their death counts against the treated arm as well as the untreated one, because on day 10 they were still following both protocols.
 
@@ -116,7 +116,7 @@ c(`ever initiated` = mean(ever), `24-month mortality` = mean(died24),
   `naive risk difference` = round(naive_rd, 4))
 ```
 
-Twenty-four-month mortality among ever-initiators is about `r sprintf("%.0f", abs(naive_rd) * 100)` percentage points lower than among never-initiators, for a drug with no effect, in a cohort where the sicker patients are the ones who start. The bias from immortal time is large enough to reverse the direction in which confounding by indication would have moved the estimate.
+About `r sprintf("%.0f", mean(ever) * 100)` percent of the cohort initiates at some point, and `r sprintf("%.0f", mean(died24) * 100)` percent die within 24 months. Twenty-four-month mortality among ever-initiators is about `r sprintf("%.0f", abs(naive_rd) * 100)` percentage points lower than among never-initiators, for a drug with no effect, in a cohort where the sicker patients are the ones who start. The bias from immortal time is large enough to reverse the direction in which confounding by indication would have moved the estimate.
 
 The repair follows the three steps of clone-censor-weight. The code builds a person-month panel, fits a model for the monthly hazard of initiation, and uses it to construct the two arms and the weights that correct for the artificial censoring.
 
@@ -170,7 +170,7 @@ ccw <- c(`arm 1 (initiate)` = risk24(arm1), `arm 0 (do not)` = risk24(arm0))
 round(c(ccw, `risk difference` = unname(diff(rev(ccw)))), 4)
 ```
 
-Those two arm-specific risks summarize follow-up at month 24 only. @fig-ccw-comparison asks whether the repair also holds month by month, by plotting cumulative mortality under the naive split and under clone-censor-weight.
+The weighted risk over 24 months is built up month by month: `risk24()` takes each month's weighted death rate among those still at risk and accumulates the survival probabilities across months. It gives `r sprintf("%.3f", ccw[1])` in the initiate arm and `r sprintf("%.3f", ccw[2])` in the do-not-initiate arm. Those two arm-specific risks summarize follow-up at month 24 only. @fig-ccw-comparison asks whether the repair also holds month by month, by plotting cumulative mortality under the naive split and under clone-censor-weight.
 
 ```{r}
 #| label: fig-ccw-comparison
@@ -210,7 +210,7 @@ ggplot(curves, aes(month, risk, colour = arm)) +
 
 In this simulated cohort the clone-censor-weight risk difference is `r round(unname(diff(rev(ccw))), 3)`, against a true value of zero. The `r sprintf("%.0f", abs(naive_rd) * 100)`-point gap of the naive split is gone, and what is left is sampling error in one cohort of `r format(n, big.mark = ",")` patients. Both analyses use the same simulated patients and the same mortality process. They differ only in how follow-up is assigned to arms: by what the patient turned out to do later, or by what each arm's protocol allowed at the time. The gap therefore came from the first of those two rules and not from the drug.
 
-Two features of this estimate need care in a real analysis. The weights in the "do not initiate" arm grow through follow-up, because remaining untreated for two years is rare among sick patients, and by month 24 the largest weight exceeds `r floor(max(arm0$wt))`. A weight that large means that a few patients stand in for much of the arm, which is a positivity problem, and @sec-positivity-overlap has the diagnostics for reading it. The artificial censoring, in turn, is ignorable only given the variables in the initiation model. That model is correct by construction here. In a registry it would be a Super Learner fit on everything recorded before the initiation decision, and it is the part of the analysis most likely to fail.
+Two features of this estimate need care in a real analysis. The weights in the "do not initiate" arm grow through follow-up, because remaining untreated for two years is rare among sick patients, and the largest weight anywhere in that arm exceeds `r floor(max(arm0$wt))`. A weight that large means that a few patients stand in for much of the arm, which is a positivity problem, and @sec-positivity-overlap has the diagnostics for reading it. The artificial censoring, in turn, is ignorable only given the variables in the initiation model. That model is correct by construction here. In a registry it would be a Super Learner, the cross-validated ensemble of @sec-superlearner, fit on everything recorded before the initiation decision, and it is the part of the analysis most likely to fail.
 
 
 ## Mapping continuous records onto a time grid
@@ -275,7 +275,7 @@ Two practical recommendations follow from that risk.
 
 Choose the grid from the pharmacology of the drug rather than from the convenience of the data. If a drug takes six months to give protection and its protection persists roughly six months after stopping, six-month windows are defensible, and monthly windows add noise without adding signal. If treatment status and the outcome rarely change within a month, monthly windows lose almost nothing.
 
-Keep the records long and build wide datasets on demand. A single wide dataset forces one ordering on every nuisance model. Keeping the records in long, timestamped form, and extracting a causally ordered wide dataset separately for each nuisance regression, lets each model use exactly the history available before the variable it is predicting. This takes more code, and it prevents the class of error described above.
+Keep the records long and build wide datasets on demand. A single wide dataset forces one ordering on every nuisance model, meaning every model an estimator fits along the way, such as the initiation model, the censoring model and the outcome regression. Keeping the records in long, timestamped form, and extracting a causally ordered wide dataset separately for each nuisance regression, lets each model use exactly the history available before the variable it is predicting. This takes more code, and it prevents the class of error described above.
 
 
 ## The design table
