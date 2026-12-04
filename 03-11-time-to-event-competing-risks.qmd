@@ -17,12 +17,12 @@ After completing this chapter, you will be able to:
 4. Apply the Causal Roadmap to move from a clinical question to a survival estimand, identification assumptions, and estimator choice.
 5. Map ICH E9(R1) intercurrent event strategies (treatment policy, composite, hypothetical, while-on-treatment, principal stratum) to censoring and handling approaches in survival TMLE.
 6. Choose between **total effect on cumulative incidence**, **cause-specific hazard estimands**, **hypothetical (controlled-direct-effect) estimands**, and **separable effects**, and state the identifiability assumptions each requires.
-7. Implement IPCW for informative censoring and diagnose weight instability at long follow-up.
+7. Implement inverse probability of censoring weighting for informative censoring and diagnose weight instability at long follow-up.
 8. Implement **TMLE for competing risks** in R (and prototype it in Python or Julia), targeting an adjusted absolute risk at a clinically meaningful horizon with influence-function-based inference.
 9. Diagnose positivity, weight stability, and curve agreement, and design sensitivity analyses around alternative estimands rather than around alternative software defaults.
 :::
 
-The longitudinal methods from the preceding chapters extend naturally to time-to-event outcomes. What is new here is choosing an estimand that maps cleanly to a causal question, informative censoring that unfolds over time, and competing risks. This chapter uses the Causal Roadmap framework [@petersen2014causal; @dang2023causal] to tie each analytic decision back to the scientific question, then narrows to the one decision that matters most in any competing-risks analysis: what quantity, exactly, are you trying to estimate? Once that is settled, the estimator usually picks itself.
+The longitudinal methods from the preceding chapters extend naturally to time-to-event outcomes. Three things are new. Choosing an estimand that maps cleanly to a causal question is harder once the outcome is a time. Censoring unfolds over follow-up instead of happening once, and it may depend on the same covariates that predict the outcome. Some patients experience an event that makes the event of interest impossible afterward, which is a competing risk rather than a form of censoring. This chapter uses the Causal Roadmap framework [@petersen2014causal; @dang2023causal] to tie each analytic decision back to the scientific question, and it keeps returning to the decision that matters most in any competing-risks analysis: what quantity, exactly, are you trying to estimate? Once that quantity is settled, the choice of estimator follows from it.
 
 
 ## Estimand choice is the foundation {#sec-tte-estimands}
@@ -37,11 +37,11 @@ A study compares Drug A versus Drug B on hospitalization for heart failure (HF) 
 - The effect on HF hospitalization among people who would survive under both strategies (a principal stratum).
 - The effect while still on treatment, censoring at discontinuation.
 
-Each of these is a different estimand. Each requires different identification assumptions. Each can give a different numerical answer with the same data, and at most one of them is the question the prescriber, regulator, or patient actually wants answered.
+Those five options are five different estimands, not five ways of estimating one quantity. They rest on different identification assumptions, and on the same data they can give different numerical answers. At most one of them is the question the prescriber, regulator, or patient actually wants answered, which is why the choice cannot be left to whichever model is easiest to fit.
 
 ### A failure mode that motivates everything else
 
-Consider an adjuvant oncology trial. The event of interest is cancer recurrence; non-cancer death is a competing event. A reviewer reads in the methods section:
+Consider an adjuvant oncology trial. The event of interest is cancer recurrence, and non-cancer death is a competing event. A reviewer reads in the methods section:
 
 > "Patients were censored at non-cancer death. Recurrence-free survival was estimated by the Kaplan-Meier method."
 
@@ -54,28 +54,28 @@ If treatment also affects non-cancer mortality, and most cancer therapies do, th
 ::: {.callout-warning}
 ## Common mistake #1: $1-\hat S_{\text{KM}}(t)$ as "risk" with competing events
 
-Reporting $1$ minus the cause-specific Kaplan-Meier estimate as a probability of the event of interest in the presence of competing events:
+When competing events are present, reporting $1$ minus the cause-specific Kaplan-Meier estimate as the probability of the event of interest does three things at once:
 
-- typically overestimates observed-world cumulative incidence;
-- silently switches the estimand to a hypothetical "competing-event-free world";
-- breaks the comparability of arms when treatment affects the competing event.
+- it typically overestimates the observed-world cumulative incidence,
+- it silently switches the estimand to a hypothetical world free of the competing event,
+- it breaks the comparability of the arms when treatment affects the competing event.
 
-Use the Aalen-Johansen estimator or an adjusted CIF method instead [@austin2017competing; @stensrud2019limitations].
+Use the Aalen-Johansen estimator or an adjusted estimator of the cumulative incidence function instead [@austin2017competing; @stensrud2019limitations].
 :::
 
 ### Three families of scientific questions
 
-Once we agree that competing events change *what we mean*, the next step is to see that there are at least three legitimate families of scientific questions, each pointing to a different estimand class. In the table, $T^a$ and $J^a$ are the event time and the event type a patient would have under treatment $a$ (@sec-cr-concepts sets out the rest of the notation).
+Competing events change what a risk estimate means, so the question has to be settled before the estimator. At least three families of scientific question are legitimate here, and each one points to a different class of estimand. In the table, $T^a$ and $J^a$ are the event time and the event type a patient would have under treatment $a$ (@sec-cr-concepts sets out the rest of the notation).
 
 | Question family | Plain-English form | Natural estimand | Default estimator |
 |---|---|---|---|
-| **Observed-world risk** | "By 5 years, what proportion of patients will have relapsed under treatment $a$, in the world where some die of other causes first?" | Treatment-specific cumulative incidence $F_1^a(t) = P(T^a \le t, J^a = 1)$ | AJ, adjusted CIF, FG, TMLE for CIF |
+| **Observed-world risk** | "By 5 years, what proportion of patients will have relapsed under treatment $a$, in the world where some die of other causes first?" | Treatment-specific cumulative incidence $F_1^a(t) = P(T^a \le t, J^a = 1)$ | Aalen-Johansen, adjusted CIF, Fine-Gray, TMLE for the CIF |
 | **Etiologic / mechanistic** | "Among patients still alive and event-free, how does treatment change the *rate* at which relapse occurs?" | Cause-specific hazard ratio | Cause-specific Cox |
 | **Pathway / hypothetical** | "What would the relapse risk be if we could prevent non-cancer death?" or "What part of the treatment effect on relapse is *not* mediated through mortality?" | Controlled direct effect on CIF; separable effects | IPCW, g-formula, AIPW (augmented inverse probability weighting), TMLE with hypothetical censoring |
 
 : Three families of questions and their natural estimands {#tbl-cr-families}
 
-The first family, observed-world risk, is what patients, clinicians, regulators, and payers usually want. The second suits biology-oriented questions where you really do want an instantaneous rate among survivors. The third is rarely the right *primary* estimand, though it is sometimes scientifically necessary; when it is, defend it explicitly rather than reaching for it as a default.
+Observed-world risk is what patients, clinicians, regulators, and payers usually want, and it is the primary target this chapter works toward. The etiologic family suits biology-oriented questions for which an instantaneous rate among survivors really is the quantity of interest. A pathway or hypothetical estimand is rarely the right *primary* target, though it is sometimes scientifically necessary. When it is, defend that choice explicitly instead of reaching for it as a default.
 
 ### Risk at time *t* (cumulative incidence), RMST, and the hazard ratio problem
 
@@ -85,7 +85,7 @@ The counterfactual risk (cumulative incidence) at a pre-specified time point *t*
 
 $$\Psi = P(T^{a=1} \leq t) - P(T^{a=0} \leq t)$$
 
-This is a marginal risk difference with a clear causal interpretation: "If everyone in the population received treatment versus control, how much would the probability of the event by time *t* differ?" It is compatible with regulator recommendations for trial estimands and does not require proportional hazards. This subsection assumes a single event type, so $P(T^a \le t)$ is an ordinary all-cause risk. Once competing events are present, the corresponding estimand is the cumulative incidence of the event of interest, $F_1^a(t) = P(T^a \le t,\ J^a = 1)$, which the rest of the chapter targets; $P(T^a \le t)$ should not be read as that CIF.
+This is a marginal risk difference with a clear causal interpretation: "If everyone in the population received treatment versus control, how much would the probability of the event by time *t* differ?" It is compatible with regulator recommendations for trial estimands, and it does not require proportional hazards. This subsection assumes a single event type, so $P(T^a \le t)$ is an ordinary all-cause risk. Once competing events are present, the corresponding estimand is instead the cumulative incidence of the event of interest, $F_1^a(t) = P(T^a \le t,\ J^a = 1)$, and that is what the rest of the chapter targets. Do not read $P(T^a \le t)$ as that CIF: the all-cause risk counts whichever event comes first, while the CIF counts only the event of interest.
 
 The RMST (restricted mean survival time) up to time $\tau$ is the area under the survival curve from 0 to $\tau$:
 
@@ -122,7 +122,7 @@ marginal_OR <- odds(risk1) / odds(risk0)
 round(c(conditional_OR = 2, marginal_OR = marginal_OR), 3)
 ```
 
-The conditional odds ratio is 2 in both strata, but the marginal odds ratio is about `r round(marginal_OR, 1)`. Nothing is biased; the two numbers answer different questions, and the odds ratio does not average across strata the way a risk difference does. The hazard ratio behaves the same way, so this handbook targets collapsible risk-scale estimands such as the risk difference and the difference in restricted mean survival time.
+The conditional odds ratio is 2 in both strata, but the marginal odds ratio is about `r round(marginal_OR, 1)`. Nothing here is biased. The two numbers answer different questions, and the odds ratio does not average across strata the way a risk difference does. The hazard ratio behaves the same way, which is why this handbook targets collapsible risk-scale estimands such as the risk difference and the difference in restricted mean survival time.
 
 
 ## Core concepts {#sec-cr-concepts}
@@ -131,7 +131,7 @@ The conditional odds ratio is 2 in both strata, but the marginal odds ratio is a
 
 > A competing risk is an event that prevents the event of interest from occurring. Censoring is different. Censoring means we stop observing someone before we know what would have happened. A competing event means something clinically meaningful happened that changes what can happen next.
 
-It helps to keep five distinct ideas apart. They often get lumped under "censoring," and they should not be.
+Five distinct ideas are worth keeping apart. All five are routinely described as censoring, though only the first two rows of @tbl-cr-vocab should be handled that way.
 
 | Term | What it is | How it should usually be handled |
 |---|---|---|
@@ -141,9 +141,9 @@ It helps to keep five distinct ideas apart. They often get lumped under "censori
 | **Death (when the endpoint is nonfatal)** | The patient dies before the event of interest can occur. | A **competing event**. It is part of the outcome process, not a censoring process. |
 | **True competing event (e.g., transplant before waitlist death)** | An event that, by definition, makes the event of interest impossible thereafter. | Same as death above: part of the outcome process. |
 
-: Administrative censoring, LTFU, discontinuation, death, and true competing events are five different things {#tbl-cr-vocab}
+: Administrative censoring, loss to follow-up, discontinuation, death, and true competing events are five different things {#tbl-cr-vocab}
 
-The most common conceptual error in applied competing-risks work is treating the bottom two rows like the top two. Death is a clinical event that changes the joint outcome process, not a study-management problem.
+The most common conceptual error in applied competing-risks work is to handle the last two rows of the table, death and a true competing event, the way the first two are handled. Death is a clinical event that changes the joint outcome process. It is not a study-management problem, and treating it as one changes the quantity being estimated.
 
 ### Notation
 
@@ -151,7 +151,7 @@ Let $T$ be the event time and $J \in \{1, 2\}$ the event type, with $J = 1$ the 
 
 ### Cause-specific hazard
 
-For cause $j$,
+The cause-specific hazard for cause $j$ is
 
 $$
 \lambda_j(t) = \lim_{\Delta t \to 0} \frac{P(t \le T < t+\Delta t,\ J=j \mid T \ge t)}{\Delta t}.
@@ -161,7 +161,7 @@ In words: among individuals who are still alive **and** event-free at time $t$, 
 
 ### Subdistribution hazard
 
-For the event of interest,
+For the event of interest, the subdistribution hazard is
 
 $$
 \tilde\lambda_1(t) = \lim_{\Delta t \to 0} \frac{P(t \le T < t+\Delta t,\ J=1 \mid T \ge t \ \text{or}\ (T < t,\ J \ne 1))}{\Delta t}.
@@ -171,19 +171,19 @@ The denominator deliberately keeps subjects who already had the *competing* even
 
 ### Cumulative incidence function (CIF)
 
-Concretely, this is the share of patients who have actually had the event of interest, say relapse, by a given time such as 5 years, counting the real world in which some patients die of other causes first.
+The cumulative incidence function is the share of patients who have actually had the event of interest, say relapse, by a given time such as 5 years, counted in the real world where some patients die of other causes first. For cause $j$ it is
 
 $$
-F_j(t) = P(T \le t,\ J = j).
+F_j(t) = P(T \le t,\ J = j),
 $$
 
-This is the probability that cause $j$ has occurred by time $t$. It directly answers the patient-level question. The natural nonparametric estimator is the **Aalen-Johansen** estimator,
+the probability that cause $j$ has occurred by time $t$. This is the quantity that answers the patient-level question directly. Its natural nonparametric estimator is the **Aalen-Johansen** estimator,
 
 $$
 \hat F_j(t) = \sum_{t_k \le t} \hat S(t_{k-1})\, \frac{d N_j(t_k)}{Y(t_k)},
 $$
 
-where $\hat S$ is the all-cause survival from the Kaplan-Meier-style product of $1 - dN/Y$ over all event types, $dN_j(t_k)$ counts cause-$j$ events at $t_k$, and $Y(t_k)$ is the at-risk size. The feature that matters: $\hat F_j(t)$ uses *all-cause* survival as the carrier, so subjects who die of competing causes drop out of future eligibility for cause $j$ instead of lingering as if still eligible.
+where $\hat S$ is the all-cause survival from the Kaplan-Meier-style product of $1 - dN/Y$ over all event types, $dN_j(t_k)$ counts cause-$j$ events at $t_k$, and $Y(t_k)$ is the at-risk size. The feature that matters is the carrier: $\hat F_j(t)$ multiplies each cause-$j$ increment by *all-cause* survival, so subjects who die of competing causes drop out of future eligibility for cause $j$ instead of lingering as if still eligible.
 
 ::: {.callout-note}
 ## Why AJ ≠ 1−KM (in one line)
@@ -191,25 +191,25 @@ where $\hat S$ is the all-cause survival from the Kaplan-Meier-style product of 
 KM-based "risk" multiplies $1 - dN_j / Y$ over time, treating competing events as if those individuals could still experience cause $j$ later. AJ multiplies the *all-cause* survival by the *cause-specific* increment, so it never re-credits people who have already left the population.
 :::
 
-In plain English: at each follow-up time, AJ asks two questions in order. First, what fraction of the original cohort is still alive and event-free, given everything so far? Second, of those people, what fraction has the event of interest right now? The cumulative incidence by time $t$ is the running sum of those "still around" times "event of interest now" pieces. The "still around" pool shrinks with competing events as well as with the event of interest, so a patient who died of a non-cancer cause drops out of the pool that could later contribute relapses.
+In plain English, the estimator combines two quantities at each follow-up time: the fraction of the original cohort still alive and event-free given everything up to that point, and the fraction of those people who have the event of interest right then. The cumulative incidence by time $t$ is the running sum of the products of those two fractions. The pool of people still alive and event-free shrinks with competing events as well as with the event of interest, so a patient who died of a non-cancer cause drops out of the pool that could later contribute relapses.
 
 ### Plain-language interpretation
 
 - **Cause-specific hazard:** "Among people still alive and event-free, how fast is the event of interest happening right now?"
 - **Cumulative incidence:** "By a clinically relevant time point, what proportion have already had the event of interest before any competing event happened first?"
-- **Subdistribution hazard:** A mathematical device to model cumulative incidence directly; not a physical rate [@austin2017competing].
+- **Subdistribution hazard:** A mathematical device for modeling cumulative incidence directly, not a physical rate [@austin2017competing].
 
 These quantities can move in different directions. A treatment can leave the cause-specific hazard of relapse unchanged but *raise* non-cancer mortality, so that the *observed risk* of relapse falls because more people die first. A therapy can also *lower* the relapse hazard yet extend life so much that more people live long enough to relapse, *raising* the CIF. Both can be "true." Which one matters depends on the question.
 
 
 ## The Causal Roadmap for survival data {#sec-causal-roadmap}
 
-The Causal Roadmap [@petersen2014causal; @dang2023causal] is a framework that links causal inference to statistical estimation. Applied to a time-to-event RCT or observational study, the steps are:
+The Causal Roadmap [@petersen2014causal; @dang2023causal] is a framework that links causal inference to statistical estimation. Applied to a randomized trial or an observational study with a time-to-event outcome, the steps are:
 
 1. **Causal model and question**: Define the counterfactual data structure, including potential outcomes under each treatment. What is the ideal experiment?
 2. **Causal estimand**: Express the treatment effect as a function of counterfactual outcomes (e.g., risk ratio at time *t*).
 3. **Observed data and identification**: Specify how the observed data relate to the ideal experiment, including what gets censored and why.
-4. **Identification assumptions**: State consistency, positivity (for both treatment and censoring), and conditional exchangeability. Different analyses require different assumptions of different strengths.
+4. **Identification assumptions**: State consistency, positivity (for both treatment and censoring), and conditional exchangeability. Different analyses rest on different assumptions, and some of those assumptions are far stronger than others.
 5. **Statistical estimand**: The observed-data parameter that equals the causal estimand under the identification assumptions.
 6. **Estimator**: Choose an estimator with desirable properties (efficiency, robustness, doubly robust inference).
 7. **Sensitivity analysis**: Assess the impact of potential assumption violations.
@@ -220,7 +220,7 @@ The Causal Roadmap [@petersen2014causal; @dang2023causal] is a framework that li
 A single dataset can support several causal analyses, each targeting a different estimand and leaning on different identification assumptions. Take the SUSTAIN-6 cardiovascular outcome trial as an illustration [@chen2023concrete; @marso2016sustain6]:
 
 - **Intent-to-treat**: What is the effect of being *assigned* to semaglutide vs. placebo? Only requires that loss-to-follow-up is non-informative.
-- **On-treatment (right-censoring)**: What would the effect be if all patients *adhered* to their assigned treatment? Requires that treatment discontinuation for any reason is conditionally independent of MACE (major adverse cardiovascular events) given baseline covariates, a much stronger assumption.
+- **On-treatment (right-censoring)**: What would the effect be if every patient had *stayed on* the assigned treatment? Requires that treatment discontinuation for any reason is conditionally independent of MACE (major adverse cardiovascular events) given baseline covariates, a much stronger assumption.
 - **On-treatment (competing risks)**: What is the effect on MACE occurring *before* treatment discontinuation due to adverse events? Requires only that discontinuation for reasons *other* than adverse events is conditionally independent of MACE, which is arguably more plausible than the right-censoring assumption.
 
 These three analyses use the same data but answer different clinical questions, target different estimands, and require different assumptions. The Causal Roadmap forces you to spell out each one.
@@ -229,7 +229,7 @@ These three analyses use the same data but answer different clinical questions, 
 
 ## ICH E9(R1) intercurrent events and censoring strategies {#sec-ich-e9r1}
 
-The ICH E9(R1) addendum defines five strategies for intercurrent events. @sec-estimand states them in general and shows how much the choice moves the answer; the table below maps each one onto a specific way of handling censoring or the outcome in survival TMLE [@rufibach2019estimands].
+The ICH E9(R1) addendum defines five strategies for intercurrent events, and @sec-estimand is where they are stated in general and shown to move the answer. The question here is narrower: for each strategy, what does it ask you to do with censoring, or with the definition of the outcome, in a survival TMLE? @tbl-ich-e9r1 gives that mapping [@rufibach2019estimands].
 
 | ICH E9(R1) Strategy | Description | Survival TMLE Implementation |
 |-------------------:|-------------|---------------------|
@@ -272,11 +272,11 @@ $$
 F_1^{a, \overline{c}_2 = 0}(t) = P(T^a \le t,\ J^a = 1 \mid \text{competing event eliminated}),
 $$
 
-we are asking what the risk would be in a world where the competing event had been prevented. A contrast of this risk between treatments is called a controlled direct effect, because it holds the competing event fixed at \"did not occur\". Identifiability now takes on an extra, often heroic, assumption: that those artificially censored at the competing event are exchangeable, given measured history, with those who remain uncensored. We also need positivity for the *induced* censoring mechanism. These assumptions are least plausible when competing events are common and clinically important.
+we are asking what the risk would be in a world where the competing event had been prevented. A contrast of this risk between treatments is called a controlled direct effect, because it holds the competing event fixed at \"did not occur\". Identification now takes on an extra assumption that is often hard to defend: that those artificially censored at the competing event are exchangeable, given measured history, with those who remain uncensored. We also need positivity for the *induced* censoring mechanism. These assumptions are least plausible when competing events are common and clinically important.
 
 ### Separable effects
 
-If the underlying scientific question is really *pathway-based* ("What part of the treatment effect on relapse operates through mortality, and what part does not?"), the modern answer is separable effects [@stensrud2022separable] rather than ad hoc censoring. Conceptually, treatment $A$ splits into two components $A_Y$ (acting on the event of interest) and $A_D$ (acting on the competing event). Identification then rests on a treatment-decomposition assumption (that one can intervene on the components separately) and on dismissible component conditions: given measured covariates, among people still free of both events, $A_D$ does not change the hazard of the event of interest and $A_Y$ does not change the hazard of the competing event. This is a far cleaner pathway estimand than "censor the competing event," but only when the decomposition is scientifically meaningful, for instance separating an antineoplastic effect from a cardiotoxic one.
+If the underlying scientific question is really *pathway-based* ("What part of the treatment effect on relapse operates through mortality, and what part does not?"), the modern answer is separable effects [@stensrud2022separable] rather than ad hoc censoring. Conceptually, treatment $A$ splits into two components $A_Y$ (acting on the event of interest) and $A_D$ (acting on the competing event). Identification then rests on two further assumptions. The treatment-decomposition assumption is that one can intervene on the two components separately. The dismissible component conditions are that, given measured covariates and among people still free of both events, $A_D$ does not change the hazard of the event of interest and $A_Y$ does not change the hazard of the competing event. Separable effects state the pathway question more precisely than censoring the competing event does, but only when the decomposition is scientifically meaningful, for instance when it separates an antineoplastic effect from a cardiotoxic one.
 
 ::: {.callout-important}
 ## Identifiability summary
@@ -304,7 +304,7 @@ The choice between approaches is an *estimand* choice, not a statistical one:
 ::: {.callout-tip}
 ## When the competing event tells the story
 
-In the SUSTAIN-6 trial analysis, semaglutide reduced MACE risk but *increased* treatment discontinuation due to adverse events. The competing-risk analysis showed that the increased discontinuation risk was larger in magnitude than the decreased MACE risk. This trade-off is at bottom an estimand-choice issue: the competing-risk analysis answers a different clinical question than the right-censoring analysis, and the gap in results reflects that, not a modeling artifact [@chen2023concrete].
+In the SUSTAIN-6 trial analysis, semaglutide reduced MACE risk but *increased* treatment discontinuation due to adverse events. The competing-risk analysis showed that the increased discontinuation risk was larger in magnitude than the decreased MACE risk. This trade-off is an estimand-choice issue: the competing-risk analysis answers a different clinical question than the right-censoring analysis, and the gap in results reflects that, not a modeling artifact [@chen2023concrete].
 :::
 
 
@@ -331,6 +331,8 @@ When proportional subdistribution hazards look dubious, direct CIF or absolute-r
 
 ### Decision flowchart
 
+The diagram below puts the decisions of this section in the order they have to be made: start from the scientific question, decide whether the competing event belongs inside the estimand, and only then choose an estimator.
+
 ```{mermaid}
 flowchart TD
     A[Start with the scientific question] --> B{Is the target the actual probability of the event by time t in the world where competing events occur?}
@@ -353,7 +355,7 @@ flowchart TD
 
 ## Informative censoring and IPCW {#sec-ipcw}
 
-When censoring depends on covariates that also predict the outcome, naive Kaplan-Meier or Cox estimates are biased. Inverse probability of censoring weighting (IPCW) carries the IPTW chapter's logic over to the censoring mechanism: upweight individuals who remain uncensored but have covariate profiles similar to those who were censored [@robins1994estimation].
+When censoring depends on covariates that also predict the outcome, naive Kaplan-Meier or Cox estimates are biased. Inverse probability of censoring weighting (IPCW) carries the logic of IPTW (@sec-iptw) over to the censoring mechanism: upweight individuals who remain uncensored but have covariate profiles similar to those who were censored [@robins1994estimation].
 
 At each time point $t_k$, the cumulative IPCW weight is:
 
@@ -362,7 +364,7 @@ $$W_C(t_k) = \prod_{j=1}^{k} \frac{1}{P(C > t_j \mid C > t_{j-1}, \bar{A}_{j-1},
 ::: {.callout-important}
 ## Cumulative weight instability
 
-Because IPCW weights are a *product* over time points, instability compounds exponentially. With a per-period uncensored probability of 0.95, after 20 time points the weight is $1/0.95^{20} \approx 2.79$; at 0.80 per period, weights blow up to $1/0.80^{20} \approx 87$. Positivity violations accumulate, effective sample size shrinks, and a few individuals can dominate the estimate.
+Because IPCW weights are a *product* over time points, instability compounds exponentially. With a per-period probability of remaining uncensored of 0.95, the weight after 20 time points is $1/0.95^{20} \approx 2.79$. At 0.80 per period, the same calculation gives $1/0.80^{20} \approx 87$. Positivity violations accumulate as that product grows, the effective sample size shrinks, and a few individuals can come to dominate the estimate.
 
 Remedies include:
 
@@ -377,7 +379,7 @@ Remedies include:
 
 ### Why TMLE here
 
-When the target is an adjusted absolute risk at one or more clinically meaningful horizons, four properties of TMLE matter here:
+When the target is an adjusted absolute risk at one or more clinically meaningful horizons, four properties of TMLE matter:
 
 1. It targets the estimand directly, rather than reporting a regression coefficient and hoping it maps to the question.
 2. It is a plug-in estimator constrained to the parameter space, so estimated risks stay in $[0,1]$ even with flexible nuisance learners.
@@ -406,7 +408,7 @@ Identification of $\psi_a(\tau)$ as a causal target requires the usual point-tre
 
 ### Influence functions and targeted updates
 
-For a fixed treatment $a$ and horizon $\tau$, write $S(k \mid a, W) = \prod_{u=1}^{k} \{1 - h_1(u, a, W) - h_2(u, a, W)\}$ for the all-cause event-free survival through interval $k$ under treatment $a$, with $S(0 \mid a, W) = 1$, and $F_1(k \mid a, W) = \sum_{m=1}^{k} h_1(m, a, W)\, S(m-1 \mid a, W)$ for the conditional cumulative incidence of the event of interest by interval $k$, so that $\psi_a(\tau) = E_W\{F_1(\tau \mid a, W)\}$. The efficient influence function (EIF) for the CIF target is
+Fix a treatment $a$ and a horizon $\tau$. Write $S(k \mid a, W) = \prod_{u=1}^{k} \{1 - h_1(u, a, W) - h_2(u, a, W)\}$ for the all-cause event-free survival through interval $k$ under treatment $a$, with $S(0 \mid a, W) = 1$. Write $F_1(k \mid a, W) = \sum_{m=1}^{k} h_1(m, a, W)\, S(m-1 \mid a, W)$ for the conditional cumulative incidence of the event of interest by interval $k$, so that $\psi_a(\tau) = E_W\{F_1(\tau \mid a, W)\}$. The efficient influence function (EIF) for the CIF target is
 
 $$
 D^*_{a,\tau}(O) = \sum_{k=1}^{\tau} \sum_{j=1}^{2} H_{j,a,\tau,k}(O) \{N_{jk} - h_j(k, a, W)\} + F_1(\tau \mid a, W) - \psi_a(\tau),
@@ -423,7 +425,7 @@ The double sum is a weighted residual for each cause-specific hazard in each int
 - the at-risk indicator $Y_k$ and the treatment indicator $I(A = a)$, so only patients who received $a$ and are still at risk in interval $k$ contribute,
 - the inverse probability of treatment $g_A(a \mid W)^{-1}$, where $g_A(a \mid W) = P(A = a \mid W)$ is the propensity score,
 - the inverse probability of remaining uncensored through interval $k-1$, $G_C(k-1 \mid a, W)^{-1}$,
-- a factor that propagates an event of type $j$ in interval $k$ forward to horizon $\tau$. The ratio $\{F_1(\tau \mid a, W) - F_1(k \mid a, W)\}/S(k \mid a, W)$ is the probability of the event of interest in intervals $k+1$ to $\tau$ for a patient still event-free at the end of interval $k$. Compared with staying event-free through interval $k$, an event of interest in interval $k$ raises the patient's risk by $\tau$ from this probability to 1, and a competing event lowers it to 0; the factor is that change.
+- a factor that propagates an event of type $j$ in interval $k$ forward to horizon $\tau$. The ratio $\{F_1(\tau \mid a, W) - F_1(k \mid a, W)\}/S(k \mid a, W)$ is the probability of the event of interest in intervals $k+1$ to $\tau$ for a patient still event-free at the end of interval $k$. Compared with staying event-free through interval $k$, an event of interest in interval $k$ raises the patient's risk at horizon $\tau$ from this probability to 1, and a competing event lowers it to 0. The factor is that change.
 
 The targeting step updates the initial nuisance estimates along a least-favorable submodel through a logistic fluctuation of both cause-specific hazards:
 
@@ -472,6 +474,8 @@ Step 8. Variance: Var_hat(psi) = (1/n^2) * sum_i (D_i_star)^2
 ```
 
 ### R implementation: `survtmle` {#sec-cr-r}
+
+The call below estimates the cumulative incidence of the event of interest at a one-year horizon, with a Super Learner library for the treatment mechanism, one for the censoring mechanism, and one for the cause-specific event hazards.
 
 ```r
 # Event coding: 0 = censored, 1 = event of interest, 2 = competing event
@@ -576,6 +580,8 @@ ci_hat  <- psi_hat + c(-1, 1) * 1.96 * se_hat
 
 ### Python prototype
 
+The Python version starts with a nonparametric competing-risks diagnostic, then follows the same steps as the R prototype: nuisance models, clever covariates, the targeting loop, and influence-function inference.
+
 ```python
 # Diagnostic: nonparametric competing-risks CIFs
 from sksurv.nonparametric import cumulative_incidence_competing_risks
@@ -649,6 +655,8 @@ ci_hat  = (psi_hat - 1.96 * se_hat, psi_hat + 1.96 * se_hat)
 ```
 
 ### Julia prototype
+
+The Julia version is the same prototype again, with `LSurvival.jl` for the nonparametric Aalen-Johansen diagnostic and `MLJ` for the treatment model.
 
 ```julia
 using LSurvival
@@ -724,17 +732,17 @@ cihat = (ψhat - 1.96 * sehat, ψhat + 1.96 * sehat)
 
 ### Variance estimation and inference
 
-For a scalar target,
+For a scalar target, the variance estimate is the mean of the squared estimated influence function, divided by the sample size:
 
 $$
 \widehat{\mathrm{Var}}(\hat\psi) = \frac{1}{n^2} \sum_{i=1}^n (\hat D_i^*)^2.
 $$
 
-For vectors of risks at multiple times, use the empirical covariance matrix of the IF vectors. Risk differences and risk ratios follow from direct IF algebra or the delta method.
+For vectors of risks at multiple times, use the empirical covariance matrix of the influence-function vectors. Risk differences and risk ratios follow either from algebra on the influence functions or from the delta method.
 
 Three finite-sample cautions:
 
-1. Report any weight or propensity truncation explicitly. If positivity is weak, Wald intervals based on the IF can be optimistic.
+1. Report any weight or propensity truncation explicitly. If positivity is weak, Wald intervals based on the influence function can be optimistic.
 2. With data-adaptive nuisance fits, use cross-validation or cross-fitting. If you bootstrap, rerun the *entire* nuisance and targeting pipeline inside each bootstrap resample.
 3. For full-curve inference, use one-step continuous-time TMLE (e.g., `concrete`) to get simultaneous bands rather than stitching together unrelated pointwise intervals.
 
@@ -758,9 +766,11 @@ In the SUSTAIN-6 application, continuous-time TMLE gave 7 to 29% efficiency gain
 
 ## Worked example: Survival TMLE with the ART cohort {#sec-tte-example}
 
-We use the HAART cohort of people living with HIV from the `ipw` package [@vanderwal2011ipw], the running case study for this handbook. Here we frame a survival analysis: does initiating HAART reduce the risk of death by 2,000 days (about 5.5 years), accounting for confounding by indication and for dropout, which we treat as censoring in line with the taxonomy above? Because treatment here means ever initiating HAART during follow-up, this one-row-per-patient dataset builds in immortal time bias that favors HAART (@sec-design-time-zero), so treat the estimates below as demonstrations of the methods, not as estimates of the effect of HAART.
+We use the HAART cohort of people living with HIV from the `ipw` package [@vanderwal2011ipw], the running case study for this handbook. Here we frame a survival analysis: does initiating HAART reduce the risk of death by 2,000 days (about 5.5 years), accounting for confounding by indication and for dropout, which we treat as censoring in line with @tbl-cr-vocab? Because treatment here means ever initiating HAART during follow-up, this one-row-per-patient dataset builds in immortal time bias that favors HAART (@sec-design-time-zero), so treat the estimates below as demonstrations of the methods, not as estimates of the effect of HAART.
 
 ### Setup and data preparation
+
+The `ipw` package stores the cohort with one row per patient and follow-up interval, which is not the shape a point-treatment analysis needs. The code below collapses it to one row per patient, defines a single treatment indicator for ever starting HAART, and classifies each patient's exit as death, dropout, or administrative censoring.
 
 ```{r}
 #| label: setup-tte
@@ -809,6 +819,8 @@ table(haart_surv$A,
       dnn = "HAART") |> print()
 ```
 
+The printed counts give the sample size, how many patients died, how many dropped out, and how many ever started HAART. They set the scale for everything that follows, since the number of deaths limits how precisely any 2,000-day risk can be estimated, and the split by treatment limits how much overlap an adjustment can rely on.
+
 ### Naive Kaplan-Meier
 
 The unadjusted Kaplan-Meier ignores confounding by indication (sicker patients, with lower CD4, are more likely to receive HAART and more likely to die) and treats dropout as non-informative censoring.
@@ -831,7 +843,7 @@ This naive comparison is misleading for two reasons that pull in opposite direct
 
 ### Cumulative incidence with competing risks (Aalen-Johansen)
 
-For illustration, we display cumulative incidence with the Aalen-Johansen estimator by provisionally treating dropout as if it were a competing event. This shows the estimator's mechanics, but loss to follow-up is more properly handled as censoring (as in the taxonomy above and in the adjusted IPTW and TMLE analyses that follow), so this view is descriptive only and does not adjust for confounding. @sec-cr-applied works through a real competing event.
+For illustration, we display cumulative incidence with the Aalen-Johansen estimator by provisionally treating dropout as if it were a competing event. This shows the estimator's mechanics, but loss to follow-up is more properly handled as censoring (as in @tbl-cr-vocab and in the adjusted IPTW and TMLE analyses that follow), so this view is descriptive only and does not adjust for confounding. @sec-cr-applied works through a real competing event.
 
 ```{r}
 #| label: fig-aalen-johansen
@@ -889,6 +901,8 @@ legend("bottomleft", c("No HAART (A=0)", "HAART (A=1)"),
        col = c("firebrick", "steelblue"), lwd = 2, bty = "n")
 ```
 
+The weight summary and the effective sample size printed above say how much of the cohort this weighted comparison actually rests on. If a handful of patients carried most of the weight, the curves would be describing those patients rather than the cohort, and the right response would be to shorten the horizon or to tighten the truncation.
+
 ### TMLE for risk difference at time *t*
 
 For a doubly robust estimate, we use `survtmle` to target the risk difference at a specific time point. This discretizes time: the cohort records follow-up in 100-day steps, so we count time in 100-day intervals. The estimate stays consistent if either the hazard models for the outcome or the treatment and censoring models are correctly specified.
@@ -933,6 +947,8 @@ cat(sprintf("Risk under A=1 (HAART):    %.4f\n", risk_A1))
 cat(sprintf("Risk difference (A=1 - A=0): %.4f\n", RD))
 cat(sprintf("Risk ratio: %.3f\n", risk_A1 / risk_A0))
 ```
+
+The two printed risks are the TMLE estimates of the probability of death by day 2,000 under each treatment level, standardized over the covariate distribution, with their difference and ratio below them. They adjust for age, sex, and baseline CD4 and for dropout as censoring, which the naive Kaplan-Meier comparison did not, and they still carry the immortal time bias built into the one-row-per-patient treatment definition.
 
 ### Continuous-time TMLE with `concrete`
 
@@ -1062,7 +1078,7 @@ dat <- cohort %>% select(id, age, prior_cvd, kidney, frailty, A) %>%
 dat %>% count(A, event)
 ```
 
-The event-code table is the first thing to inspect. In this simulation death is more common under A, hospitalization is less common under A, and LTFU is small.
+The event-code table is the first thing to inspect, because it shows whether the simulation produced the pattern it was written to produce. In this cohort death is more common under Drug A, HF hospitalization is less common under Drug A, and loss to follow-up is uncommon in both arms.
 
 ### Three estimands, three numbers
 
@@ -1147,7 +1163,7 @@ ggplot(estimand_tbl, aes(factor(A, labels = c("Drug B (control)", "Drug A")),
   theme(legend.position = "bottom")
 ```
 
-The three numbers will not agree, and the disagreement is the lesson of this example. Censoring death (estimand a) inflates the apparent risk of HF hospitalization in both arms, by a larger fraction of the AJ risk under Drug A, because KM treats patients who died as censored, as if they would have gone on to be hospitalized at the same rate as patients still followed. The AJ number (estimand b) is the patient-facing observed-world risk. The composite (estimand c) is bigger than both because it counts a different outcome.
+The three numbers do not agree, and the disagreement is the lesson of this example. Censoring death (estimand a) inflates the apparent risk of HF hospitalization in both arms, because Kaplan-Meier treats patients who died as censored, as if they would have gone on to be hospitalized at the same rate as patients still under follow-up. The inflation is larger under Drug A, as a fraction of the Aalen-Johansen risk, because more patients die under Drug A and so more patients are treated that way. The Aalen-Johansen number (estimand b) is the patient-facing observed-world risk. The composite (estimand c) is bigger than both because it counts a different outcome, hospitalization or death.
 
 ### Stacked cumulative incidence by treatment
 
@@ -1173,7 +1189,7 @@ aj_curve %>%
   theme_minimal()
 ```
 
-These unadjusted curves show more deaths and fewer HF hospitalizations under Drug A; the adjusted TMLE below checks that pattern. Report only the HF hospitalization side of the comparison and you hide half of what the drug does.
+These unadjusted curves show more deaths and fewer HF hospitalizations under Drug A. The adjusted TMLE estimates below check whether that pattern survives adjustment for the measured confounders. Reporting only the HF hospitalization side of the comparison would hide half of what the drug does.
 
 ### Manual cumulative incidence function
 
@@ -1220,7 +1236,7 @@ dat %>%
   filter(time %in% c(6, 12, 18, 24))
 ```
 
-This hand-rolled estimator is not production code, but it makes the moving parts of AJ visible. The hazard of death feeds into the running survival factor $S_{k-1}$, so competing events shrink the cumulative incidence of the event of interest instead of being ignored the way naive KM ignores them.
+This estimator, written out by hand, is not production code, but it makes the moving parts of the Aalen-Johansen estimator visible. The hazard of death feeds into the running survival factor $S_{k-1}$, so competing events shrink the cumulative incidence of the event of interest instead of being ignored the way naive KM ignores them.
 
 ### Adjusted absolute risk with TMLE
 
@@ -1267,7 +1283,7 @@ cat(sprintf("Adjusted risk difference (A=1 - A=0): %.3f (approx 95%% CI %.3f, %.
             rd_hosp, rd_hosp - 1.96 * se_rd, rd_hosp + 1.96 * se_rd))
 ```
 
-The adjusted TMLE estimate confirms the descriptive Aalen-Johansen picture: Drug A lowers the cumulative incidence of HF hospitalization (cause 1) while raising the cumulative incidence of death (cause 2). TMLE does not choose the estimand for you; the software choice is downstream of the estimand. Two analyses can both call `survtmle` and target completely different quantities depending on whether death is coded as a competing event (cause 2) or recoded as censoring. The software will hand back a confidence interval either way. Only the analyst can decide which question is being asked.
+The adjusted TMLE estimate confirms the descriptive Aalen-Johansen picture: Drug A lowers the cumulative incidence of HF hospitalization (cause 1) while raising the cumulative incidence of death (cause 2). TMLE does not choose the estimand for you. The choice of software follows the estimand, never the other way around. Two analyses can both call `survtmle` and target completely different quantities depending on whether death is coded as a competing event (cause 2) or recoded as censoring. The software will hand back a confidence interval either way. Only the analyst can decide which question is being asked.
 
 
 ## Diagnostics {#sec-surv-diagnostics}
@@ -1329,6 +1345,8 @@ Three rules of thumb help you read the ESS:
 
 ### Censoring model calibration
 
+A censoring model is only useful as a weight if its predicted probabilities match how often censoring actually happens. The code below groups patients into quartiles of predicted probability and compares the mean prediction in each group with the observed proportion censored.
+
 ```{r}
 #| label: tbl-cens-calibration
 #| code-fold: show
@@ -1354,15 +1372,17 @@ cal_table <- aggregate(
 print(cal_table)
 ```
 
+Predicted and observed columns that track each other across the four groups mean the censoring model is calibrated well enough to use in a weight. A group where the two columns diverge is a group whose weights are the wrong size, which is a reason to respecify the censoring model rather than to truncate the weights harder.
+
 ### Broader diagnostic guidance
 
 For descriptive work, the fastest diagnostic is to compare the cumulative incidence curve with $1-\hat S_{\text{KM}}$. A large gap means the competing event matters and that naive censoring would be consequential.
 
-For cause-specific Cox models, use Schoenfeld-type checks and time-varying effects when needed. Then compare the model-implied cumulative incidence, combining all cause-specific hazards, against nonparametric AJ. A well-fitting cause-specific model should reproduce the observed CIF reasonably well.
+A cause-specific Cox model needs the usual proportional-hazards checks, so use Schoenfeld-type tests and allow time-varying effects where they fail. Then compare the model-implied cumulative incidence, combining all cause-specific hazards, against the nonparametric Aalen-Johansen estimate. A well-fitting cause-specific model should reproduce the observed CIF reasonably well.
 
-For Fine-Gray models, use cumulative-residual diagnostics for proportionality, linearity, and the link assumption. Evaluate calibration and discrimination on the *cumulative-incidence scale*, not only coefficient significance.
+Fine-Gray models call instead for cumulative-residual diagnostics, which test proportionality, linearity, and the link assumption. Evaluate calibration and discrimination on the *cumulative-incidence scale*, not only the p-values of the coefficients.
 
-For IPCW and TMLE, inspect treatment and censoring weights directly: tails, summary statistics, truncation rules, and support over time. If inference changes materially after reasonable truncation or alternate censoring models, the analysis is leaning on fragile extrapolation.
+With IPCW and TMLE, inspect the treatment and censoring weights directly: their tails, their summary statistics, the truncation rule, and their support over time. If inference changes materially under a reasonable alternative truncation rule or censoring model, the analysis is leaning on fragile extrapolation.
 
 Sensitivity analyses should probe *assumptions*, not only software defaults:
 
@@ -1381,13 +1401,13 @@ Sensitivity analyses should probe *assumptions*, not only software defaults:
 | Aging / dementia cohort | Dementia diagnosis | Death | Total effect on CIF of dementia (with CIF of death reported alongside) | Exposure typically affects both; hazard ratios for dementia alone can be deeply misleading about population burden |
 | Transplant waitlist | Death on waitlist | Transplant | Total effect on CIF of waitlist death | Transplant changes what patients experience; a "death risk if no transplant occurred" estimand is a different, narrower question |
 | Cardiotoxicity vs. cancer death | Cardiotoxic event | Cancer death | **Separable effects** | Pathway question is the scientific point; treatment plausibly decomposes into antineoplastic and cardiotoxic components |
-| Pediatric vaccine RCT | Disease outcome | None (withdrawal due to a mild AE is an intercurrent event, not a competing event) | Reconsider: probably treatment-policy / total effect | A hypothetical "no withdrawals" world is rarely decision-relevant for the public-health question |
+| Pediatric vaccine randomized trial | Disease outcome | None (withdrawal due to a mild adverse event is an intercurrent event, not a competing event) | Reconsider: probably treatment-policy / total effect | A hypothetical "no withdrawals" world is rarely decision-relevant for the public-health question |
 
 : Example scenarios and recommended primary estimands {#tbl-cr-scenarios}
 
-The third row deserves special note. The hypothetical estimand "death risk in a world without transplant" is not wrong in principle, but it is a narrow auxiliary question. For policy and counseling, the observed-world CIF is the right primary target.
+The transplant-waitlist row deserves special note. The hypothetical estimand "death risk in a world without transplant" is not wrong in principle, but it is a narrow auxiliary question. For policy and counseling, the observed-world CIF is the right primary target.
 
-The last row shows an estimand that is usually scientifically weak: a world without withdrawals has no clean intervention behind it, so censoring at withdrawal answers a question that no decision depends on.
+The vaccine-trial row shows an estimand that is usually scientifically weak: a world without withdrawals has no clean intervention behind it, so censoring at withdrawal answers a question that no decision depends on.
 
 
 ## Reporting guidance {#sec-cr-report}
@@ -1477,7 +1497,7 @@ If any answer is "no," do not censor the competing event. Target the total effec
 ::: {.callout-tip collapse="true"}
 ## Answers
 
-1. (a) Non-collapsibility: the adjusted HR estimates a conditional quantity that differs from the marginal causal effect, so adjustment changes the estimand, not only bias and precision. (b) Built-in selection bias: hazard comparisons at later times compare differentially selected survivors, even in an RCT. Instead, target a marginal risk difference or RMST difference at a pre-specified time point, estimated with TMLE or IPCW.
+1. (a) Non-collapsibility: the adjusted HR estimates a conditional quantity that differs from the marginal causal effect, so adjustment changes the estimand, not only bias and precision. (b) Built-in selection bias: hazard comparisons at later times compare differentially selected survivors, even in a randomized trial. Instead, target a marginal risk difference or RMST difference at a pre-specified time point, estimated with TMLE or IPCW.
 
 2. (a) Cause-specific IPCW targets: "What would transplant rates be if patients could not die?" This requires that death is conditionally independent of transplant given measured covariates (a hypothetical estimand). (b) CIF targets: "What is the actual probability of transplant by time *t*, given that death can occur?" This requires only that censoring by end of study or loss to follow-up is independent of the event process given measured covariates. Strategy (a) requires the much stronger assumption that the competing event mechanism is independent of the outcome conditional on covariates.
 
@@ -1505,7 +1525,7 @@ If any answer is "no," do not censor the competing event. Target the total effec
 
 **Cumulative incidence function (CIF).** $F_j(t) = P(T \le t, J = j)$. The probability that cause $j$ has occurred by time $t$. The natural patient-facing risk quantity.
 
-**Efficient influence function (EIF).** The influence function of the most efficient regular asymptotically linear estimator for a target parameter; central to TMLE inference.
+**Efficient influence function (EIF).** The influence function of the most efficient regular asymptotically linear estimator for a target parameter. It is central to TMLE inference.
 
 **Estimand.** The precise quantity to be estimated. Distinct from the estimator and the estimate. Under ICH E9(R1), specified by population, treatment conditions, endpoint, summary, and intercurrent-event handling.
 
@@ -1519,7 +1539,7 @@ If any answer is "no," do not censor the competing event. Target the total effec
 
 **Separable effects.** Decomposition of treatment $A$ into components $A_Y$ and $A_D$ acting on the event of interest and competing event, respectively, which enables pathway-specific causal estimands.
 
-**Subdistribution hazard.** Hazard defined on a risk set that retains subjects who already had a competing event; a mathematical device linking regression to CIF.
+**Subdistribution hazard.** Hazard defined on a risk set that retains subjects who already had a competing event. It is a mathematical device linking regression to the CIF.
 
 **Total effect on CIF.** The contrast $F_1^{a=1}(t) - F_1^{a=0}(t)$. The patient-facing causal effect on actual event probability.
 
@@ -1527,14 +1547,14 @@ If any answer is "no," do not censor the competing event. Target the total effec
 ## Sources and further reading
 
 - @petersen2014causal and @dang2023causal: The Causal Roadmap framework, which links causal modeling to statistical estimation
-- @chen2023beyond: Application of the Causal Roadmap to the LEADER cardiovascular outcome trial; shows TMLE's efficiency and robustness advantages over Cox regression
-- @chen2023concrete: Continuous-time survival TMLE applied to SUSTAIN-6, with the `concrete` R package; includes competing risks
+- @chen2023beyond: Application of the Causal Roadmap to the LEADER cardiovascular outcome trial, showing TMLE's efficiency and robustness advantages over Cox regression
+- @chen2023concrete: Continuous-time survival TMLE applied to SUSTAIN-6, with the `concrete` R package, including competing risks
 - @rytgaard2023estimation and @rytgaard2022tmle: Theory of continuous-time TMLE for survival and competing risks
 - @stensrud2019limitations: Accessible overview of why hazard ratios are problematic for causal inference in clinical trials
 - @rufibach2019estimands: ICH E9(R1) estimand framework applied to time-to-event endpoints
 - @austin2017competing: Practical recommendations for handling competing risks in randomized controlled trials
 - @hernan2016target: Target trial emulation framework and why estimand choice matters
-- van der Laan and Rose (2011, 2018): Targeted Learning; the theory behind TMLE
+- van der Laan and Rose (2011, 2018): Targeted Learning, the theory behind TMLE
 - @young2020failure: A causal framework for competing-events estimands
 - @stensrud2022separable: Separable effects for competing events
 - @putter2007competing: Competing risks and multi-state models tutorial
