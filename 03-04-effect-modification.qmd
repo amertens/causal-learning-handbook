@@ -9,24 +9,24 @@ format: html
 
 A large observational study estimates that a new antihypertensive reduces cardiovascular events by 4 percentage points overall. A clinician reviewing the result asks: "Does this drug work equally well for my 82-year-old patient with chronic kidney disease (CKD) stage 4 and my 55-year-old patient with no comorbidities?" The overall average treatment effect cannot answer that question, because it averages over patients who may respond very differently to the drug.
 
-A natural first instinct is to split the data into subgroups and run separate analyses. That shortcut runs into trouble. Unadjusted within-subgroup comparisons do not control for confounding that varies across strata, and testing many subgroups inflates the false-positive rate. Worse, the "winner's curse" means that whichever subgroup shows the largest effect is also the one most likely to overstate it. Picking the largest of many noisy estimates favors the subgroups whose noise happened to run high, so the winner is biased upward and shrinks toward the truth when it is re-estimated in fresh data. What we need instead is a framework that defines subgroup-specific causal estimands, controls confounding within each subgroup, and keeps confirmatory findings clearly separate from exploratory ones.
+A natural first instinct is to split the data into subgroups and run a separate analysis in each one. Three problems come with that approach. Unadjusted within-subgroup comparisons do not control for confounding that varies across strata. Testing many subgroups inflates the false-positive rate. And whichever subgroup shows the largest effect is also the one most likely to overstate it, a pattern known as the "winner's curse". Picking the largest of many noisy estimates favors the subgroups whose noise happened to run high, so the winner is biased upward and shrinks toward the truth when it is re-estimated in fresh data. What we need instead is a framework that defines subgroup-specific causal estimands, controls confounding within each subgroup, and keeps confirmatory findings clearly separate from exploratory ones.
 
-This chapter provides that framework. It moves from estimands (@sec-em-estimands) through identification (@sec-em-identification) to estimation with TMLE (@sec-em-tmle-subgroups and @sec-em-tmle-continuous). It then covers two heterogeneity-discovery tools, causal forests (@sec-em-causal-forests and @sec-em-forests-r) and treatment-effect variable importance (@sec-em-tevim), and closes with interpretation guidance.
+This chapter builds that framework. It starts with the estimands (@sec-em-estimands) and the assumptions that identify them (@sec-em-identification), then estimates them with targeted maximum likelihood estimation (TMLE), first in prespecified subgroups (@sec-em-tmle-subgroups) and then along a continuous modifier (@sec-em-tmle-continuous). Two tools for discovering heterogeneity follow, causal forests (@sec-em-causal-forests and @sec-em-forests-r) and treatment-effect variable importance (@sec-em-tevim). The closing sections are about how to read and report whatever these estimators produce.
 
 ::: {.callout-note}
 ## Scope: effect modification vs. interaction
-This chapter is about **effect modification**: one treatment $A$ whose effect varies across levels of a baseline covariate $V$. The estimands are the conditional average treatment effect, $\text{CATE}(v) = E[Y(1) - Y(0) \mid V = v]$, and contrasts of subgroup-specific effects. $V$ need not be a manipulable intervention; sex, age group, baseline biomarker, or stage of disease are all common examples.
+This chapter is about **effect modification**: one treatment $A$ whose effect varies across levels of a baseline covariate $V$. The estimands are the conditional average treatment effect, $\text{CATE}(v) = E[Y(1) - Y(0) \mid V = v]$, and contrasts of subgroup-specific effects. $V$ need not be a manipulable intervention. Sex, age group, a baseline biomarker, and stage of disease are all common examples.
 
-The interactions chapter (@sec-interactions-rwe) treats a different question: two exposures or interventions, and whether their joint effect departs from what their individual effects would predict. That chapter's estimands are built from four counterfactual mean outcomes under the joint exposure conditions $(0,0), (1,0), (0,1), (1,1)$, with additive and multiplicative interaction parameters and the relative excess risk due to interaction (RERI) as the standard summaries.
+The interactions chapter (@sec-interactions-rwe) treats a different question: two exposures or interventions, and whether their joint effect departs from what their individual effects would predict. Its estimands are built from four counterfactual mean outcomes, one under each of the joint exposure conditions $(0,0), (1,0), (0,1), (1,1)$. The standard summaries of those four means are the additive and multiplicative interaction parameters and the relative excess risk due to interaction (RERI).
 
-If the second variable is not itself conceptualized as an intervention, the estimand is usually effect modification rather than causal interaction.
+If the second variable is not itself conceptualized as an intervention, the estimand is usually effect modification and not causal interaction.
 
 The two chapters are meant to be read together. Effect modification asks *who benefits more from one treatment*, while interaction asks *how two exposures combine*. Both questions can matter in the same applied study, but they call for different estimands [@hernan2025whatif; @vanderweele2009distinction].
 :::
 
 ::: {.callout-note}
 ## Learning objectives
-- Define effect modification, heterogeneous treatment effects (HTE), and the conditional average treatment effect (CATE)
+- Define effect modification, heterogeneous treatment effects (HTE), and the conditional average treatment effect
 - Distinguish interaction from effect modification in the causal inference framework
 - Use TMLE to estimate subgroup-specific causal effects
 - Understand causal forests as a data-adaptive approach to discovering treatment effect heterogeneity
@@ -34,7 +34,7 @@ The two chapters are meant to be read together. Effect modification asks *who be
 - Recognize the risks of subgroup analyses: positivity fragility in small subgroups, multiple testing, post-hoc selection, and the winner's curse
 :::
 
-*Causal conclusions require that the identification assumptions hold; see @sec-roadmap for details. When flexible machine learning is used for nuisance estimation, valid inference typically requires cross-fitting or a cross-validated TMLE variant.*
+*Causal conclusions require that the identification assumptions hold, which @sec-roadmap sets out in full. When flexible machine learning is used for nuisance estimation, valid inference typically requires cross-fitting or a cross-validated TMLE variant.*
 
 ```{r}
 #| include: false
@@ -53,18 +53,18 @@ knitr::opts_chunk$set(
 
 The average treatment effect summarizes what happens in the population on average, but patients differ in age, comorbidities, biomarkers, baseline risk, and genetics. Clinically relevant questions, such as *does this drug work better in high-risk patients*, *are cardiovascular risks higher with CKD*, or *does benefit differ by frailty*, all turn on who benefits most and who benefits least. Effect modification is how we translate population-level evidence into individualized clinical and policy recommendations.
 
-In real-world evidence (RWE) applications, effect modification questions tend to surface when clinicians suspect that treatment benefit or harm differs across clinically meaningful patient groups: groups defined by comorbidities, co-medications, disease severity, age, prior treatment history, or biomarker status. The goal is usually practical. Does an intervention have a larger absolute benefit, a smaller benefit, or greater harm in a subgroup a clinician could actually recognize at the bedside? Comparative-safety studies in pharmacoepidemiology raise this routinely, especially when a drug's safety profile may differ between patients with and without a baseline comorbidity. When the second variable is itself a manipulable exposure rather than a fixed patient characteristic, the question shifts to causal interaction, covered in @sec-interactions-rwe.
+In real-world evidence (RWE) applications, effect modification questions tend to surface when clinicians suspect that treatment benefit or harm differs across clinically meaningful patient groups. Those groups are defined by comorbidities, co-medications, disease severity, age, prior treatment history, or biomarker status. The goal is usually practical. Does an intervention have a larger absolute benefit, a smaller benefit, or greater harm in a subgroup a clinician could actually recognize at the bedside? Comparative-safety studies in pharmacoepidemiology raise this routinely, especially when a drug's safety profile may differ between patients with and without a baseline comorbidity. When the second variable is itself a manipulable exposure rather than a fixed patient characteristic, the question shifts to causal interaction, covered in @sec-interactions-rwe.
 
 ---
 
 ## Causal estimands for effect modification {#sec-em-estimands}
 
-To study heterogeneity, we define the **conditional average treatment effect (CATE)**.
+Studying heterogeneity needs an estimand that is allowed to differ from one group of patients to the next. That estimand is the **conditional average treatment effect (CATE)**, the average treatment effect among people who share given values of a baseline covariate.
 
 :::{.callout-note}
 ## What is a CATE? (plain-language version)
 
-The **conditional average treatment effect (CATE)** answers a simple question: *"What is the average treatment effect for people who share a specific characteristic?"*
+The CATE answers one question: *"What is the average treatment effect for people who share a specific characteristic?"*
 
 The CATE among women tells you the average effect of the treatment *specifically among women*. The CATE at age 80 tells you the expected effect *for an 80-year-old*.
 
@@ -74,7 +74,7 @@ Formally, let \(V\) be a baseline covariate or set of covariates. The CATE is:
 CATE(v) = E[Y(1) - Y(0) \mid V = v].
 \]
 
-For categorical variables (e.g., age group):
+For a categorical modifier such as age group, each level of \(V\) has its own version of the estimand:
 
 \[
 ATE_{\text{age<75}} = E[Y(1) - Y(0) \mid \text{age} < 75],
@@ -82,7 +82,7 @@ ATE_{\text{age<75}} = E[Y(1) - Y(0) \mid \text{age} < 75],
 
 and similarly for other strata.
 
-The ATE gives you one number for *everyone*. The CATE gives you a *different number for each subgroup*, so you can see where the treatment works best and where it works worst.
+The average treatment effect (ATE) gives you one number for *everyone*. The CATE gives you a *different number for each subgroup*, so you can see where the treatment works best and where it works worst.
 :::
 
 The estimand should match the scientific question:
@@ -97,9 +97,9 @@ The estimand should match the scientific question:
 
 The standard identification assumptions (consistency, exchangeability given measured confounders, and positivity) are introduced in @sec-roadmap. Two issues become more important when the target is a CATE rather than the average treatment effect.
 
-First, the moderator $V$ must be measured before treatment, and the analyst must avoid conditioning on post-treatment variables. Conditioning on a downstream variable can induce collider bias that makes the CATE non-identifiable.
+The moderator $V$ must be measured before treatment, and the analyst must avoid conditioning on post-treatment variables. Conditioning on a downstream variable can induce collider bias that makes the CATE non-identifiable.
 
-Second, positivity gets more fragile in subgroups. Slicing the data into smaller groups makes it ever more likely that some confounder-by-treatment combinations have zero or near-zero representation. Apply the diagnostics from @sec-positivity-overlap within every subgroup of interest, not only at the cohort level.
+Positivity is also more fragile in subgroups than in the cohort as a whole. Slicing the data into smaller groups makes it ever more likely that some confounder-by-treatment combinations have zero or near-zero representation. Apply the diagnostics from @sec-positivity-overlap within every subgroup of interest, not only at the cohort level. The worked example at the end of this chapter runs that check inside each stratum before it estimates anything there.
 
 ---
 
@@ -114,19 +114,19 @@ A practical workflow for investigating effect modification has six steps:
 5. **Quantify uncertainty** using the influence function, sample splitting, or the bootstrap.
 6. **Document every step and prespecification** so a reader can reconstruct the analysis.
 
-The single most important rule is to decide on subgroups and moderators before looking at outcomes. Prespecification protects against cherry-picking. When an analysis looks for subgroups post hoc, label the findings clearly as hypothesis-generating.
+The single most important rule is to decide on subgroups and moderators before looking at outcomes. Prespecification is what separates a confirmatory subgroup claim from a finding that was chosen because it happened to be the largest. When an analysis looks for subgroups post hoc, label the findings clearly as hypothesis-generating.
 
-The next sections walk through TMLE for prespecified subgroups (@sec-em-tmle-subgroups and @sec-em-tmle-continuous), causal forests for data-adaptive heterogeneity (@sec-em-causal-forests and @sec-em-forests-r), and treatment-effect variable importance as a further discovery tool (@sec-em-tevim).
+Which estimator carries out step 4 depends on which estimand step 1 settled on. Prespecified subgroups, and projections of the CATE onto a continuous modifier, are estimated with TMLE (@sec-em-tmle-subgroups and @sec-em-tmle-continuous). Subgroups and modifiers that the analysis has to learn from the data instead come from causal forests (@sec-em-causal-forests and @sec-em-forests-r) or from treatment-effect variable importance (@sec-em-tevim).
 
 ---
 
 ## TMLE for subgroup-specific effects {#sec-em-tmle-subgroups}
 
-To estimate the causal effect within a prespecified subgroup, restrict the data to that subgroup and run TMLE inside it. The estimand here is a subgroup-specific ATE or CATE, $E[Y(1) - Y(0) \mid V = 1]$, rather than an additive interaction estimand. Comparing two subgroup-specific ATEs gives a *contrast of CATEs*, which describes heterogeneity in the effect of $A$ across the levels of a baseline covariate. The additive interaction parameter $p_{11} - p_{10} - p_{01} + p_{00}$ defined in @sec-interactions-rwe is a different quantity: it is a contrast of four counterfactual means under joint interventions on two manipulable exposures. Use that chapter when both variables are interventions; stay here when one is a treatment and the other is a baseline characteristic.
+How do you estimate the causal effect inside a subgroup you chose in advance? Restrict the data to that subgroup and run TMLE inside it. The estimand here is a subgroup-specific ATE or CATE, $E[Y(1) - Y(0) \mid V = 1]$, and not an additive interaction estimand. Comparing two subgroup-specific ATEs gives a *contrast of CATEs*, which describes heterogeneity in the effect of $A$ across the levels of a baseline covariate. The additive interaction parameter $p_{11} - p_{10} - p_{01} + p_{00}$ defined in @sec-interactions-rwe is a different quantity: it is a contrast of four counterfactual means under joint interventions on two manipulable exposures. Use that chapter when both variables are interventions. Stay here when one is a treatment and the other is a baseline characteristic.
 
 The double-robustness and Super Learner machinery covered in @sec-doubly-robust-tmle and @sec-superlearner carries over directly. The only change is that the analytic dataset is now the subgroup, not the full cohort.
 
-Worked example: the ATE among patients younger than 75.
+The code below estimates one such estimand, the average treatment effect among patients younger than 75, on illustrative data in which the outcome was generated independently of treatment.
 
 ```{r}
 #| warning: false
@@ -166,17 +166,17 @@ tmle_sub$estimates$ATE
 ```
 1. Subset Y and A to the target subgroup before passing to `tmle()`; this estimates the **subgroup-specific ATE** $E[Y(1) - Y(0) \mid \text{age} < 75]$ rather than the marginal ATE; the estimand is conditional on being in the subgroup
 2. W contains the **confounders** for the subgroup analysis. The subgrouping variable `age_under75` itself is **excluded** from W: inside the subgroup it is constant, so it carries no information and can break the model fits
-3. The same SL library is used for both the outcome model (Q) and propensity score (g); in small subgroups you may need to simplify the library or reduce cross-validation folds to prevent empty folds
+3. The same Super Learner library is used for both the outcome model (Q) and propensity score (g); in small subgroups you may need to simplify the library or reduce cross-validation folds to prevent empty folds
 
-Interpretation: read `tmle_sub$estimates$ATE` (printed above) as the subgroup-specific risk difference $E[Y(1) - Y(0) \mid \text{age} < 75]$ with an influence-curve-based 95% CI. Because the demonstration data are random noise (Y was generated independently of A), the estimate here sits close to zero. On real data you would report the subgroup point estimate and CI in its place.
+The printed `ATE` element is the subgroup-specific risk difference $E[Y(1) - Y(0) \mid \text{age} < 75]$ with an influence-curve-based 95% CI. Because the demonstration data are random noise (Y was generated independently of A), the estimate here sits close to zero, which is the value the data-generating code built in. On real data you would report the subgroup point estimate and CI in its place.
 
-The appeal of this approach is that it gives valid subgroup-specific estimates and leans on Super Learner for the nuisance models. Its limits are that it does not produce a continuous CATE curve, and it asks the analyst to prespecify subgroups large enough to support an estimate in each.
+The appeal of this approach is that it gives valid subgroup-specific estimates and relies on Super Learner for the nuisance models instead of one parametric specification. Its limits are that it does not produce a continuous CATE curve, and that it asks the analyst to prespecify subgroups large enough to support an estimate in each. @sec-em-tmle-continuous takes up the first of those limits.
 
 ---
 
 ## TMLE for continuous effect modifiers {#sec-em-tmle-continuous}
 
-When the modifier $V$ is continuous, the analyst often wants the entire CATE curve, $CATE(v) = E[Y(1) - Y(0) \mid V = v]$, rather than the effect within a single bin. The usual TMLE strategy projects the CATE onto a small number of basis functions of $V$ (splines or polynomials), estimates each projection coefficient with TMLE, and reconstructs a smooth $\widehat{CATE}(v)$.
+When the modifier $V$ is continuous, the analyst often wants the entire CATE curve, $CATE(v) = E[Y(1) - Y(0) \mid V = v]$, rather than the effect within a single bin. The usual TMLE strategy projects the CATE onto a small number of basis functions of $V$, splines or polynomials, and estimates each projection coefficient with TMLE. Those coefficients then reconstruct a smooth $\widehat{CATE}(v)$.
 
 The result is a continuous picture of how the treatment effect varies across a modifier. The double-robustness guarantees of TMLE for the average treatment effect carry over to the projection coefficients, which are the parameters of a working marginal structural model [@rosenblum2010tmlemsm]. The smooth curve they trace is the best approximation to the CATE within the chosen basis, and it matches the true CATE curve only if the basis can represent it.
 
@@ -184,9 +184,9 @@ The result is a continuous picture of how the treatment effect varies across a m
 
 ## Discovering heterogeneity: causal forests (exploratory) {#sec-em-causal-forests}
 
-Prespecified subgroup analysis answers the question *given these subgroups, where is the effect larger?* A different question is *which covariates drive heterogeneity in the first place?* Two modern tools take that on. Causal forests are exploratory heterogeneity-discovery tools, not confirmatory estimators of effect modification. They produce individual-level CATE estimates by data-adaptively partitioning covariate space. That is useful for *generating hypotheses* about where heterogeneity sits, but not for *confirming* a prespecified contrast of CATEs. @sec-em-forests-r gives the R implementation. @sec-em-tevim introduces treatment-effect variable importance (te-VIM) measures, which add inferential rigor to the discovery step by targeting the contribution of each candidate modifier to the variance of the CATE.
+Prespecified subgroup analysis answers the question *given these subgroups, where is the effect larger?* Exploratory work asks something that comes before that: *which covariates drive heterogeneity in the first place?* Two modern tools take that on, and both are tools for discovering heterogeneity rather than confirmatory estimators of effect modification. Causal forests produce individual-level CATE estimates by data-adaptively partitioning covariate space, which is useful for *generating hypotheses* about where heterogeneity sits but not for *confirming* a prespecified contrast of CATEs. @sec-em-forests-r gives the R implementation. Treatment-effect variable importance (te-VIM), in @sec-em-tevim, adds inferential rigor to the discovery step by targeting the contribution of each candidate modifier to the variance of the CATE.
 
-Causal forests [@wager2018estimation; @athey2016recursive] are tree-based methods built to estimate CATEs. Think of them as smart subgroup finders that search across covariates for splits that maximize treatment-effect heterogeneity. Honest sample splitting (one part of the data chooses the splits, another estimates the effects) and averaging across many trees produce smooth, individual-level CATE estimates $\widehat\tau(x)$ with approximate pointwise confidence intervals. A related family of *metalearners* (the S-, T-, and X-learners) reaches the same target from a different direction, repurposing any off-the-shelf regression method into a CATE estimator by combining separate models for the outcome and the treatment [@kunzel2019metalearners].
+Causal forests [@wager2018estimation; @athey2016recursive] are tree-based methods built to estimate CATEs. Each tree searches across the covariates for the splits that maximize treatment-effect heterogeneity, so the subgroups are found by the data rather than named by the analyst. Honest sample splitting (one part of the data chooses the splits, another estimates the effects) and averaging across many trees produce smooth, individual-level CATE estimates $\widehat\tau(x)$ with approximate pointwise confidence intervals. A related family of *metalearners*, the S-, T-, and X-learners, reaches the same target from a different direction [@kunzel2019metalearners]. They combine separate models for the outcome and the treatment, which turns a standard regression method into a CATE estimator.
 
 :::{.callout-warning}
 ## Caveats about causal forests
@@ -194,13 +194,13 @@ Causal forests [@wager2018estimation; @athey2016recursive] are tree-based method
 Causal-forest estimates of individual CATEs carry weaker guarantees than TMLE's subgroup estimates, can overfit to noise in small samples, and are causal only under the usual identification assumptions. Treat causal forest results as exploratory heterogeneity discovery, not as confirmatory estimates of effect modification. Validate any apparent heterogeneity in independent data, or prespecify it as a confirmatory subgroup analysis in a future study before reporting it as effect modification.
 :::
 
-There is a deeper reason these tools come with weaker inferential guarantees than the average effect does. The full CATE function, the treatment effect at every covariate value, is not a *pathwise-differentiable* parameter. Unlike the average treatment effect, it cannot be written so that a single influence function describes how it responds to small changes in the data distribution, and that property is what delivers ordinary root-$n$ confidence intervals. So there is no general plug-in estimator of the entire CATE surface with simple valid inference. The principled tools in this chapter therefore target pathwise-differentiable *summaries* of the CATE instead of attaching confidence intervals directly to an estimated CATE surface: a subgroup-specific average effect, a projection of the CATE onto a few basis functions, or the variance-contribution parameter of te-VIM.
+These tools come with weaker inferential guarantees than the average effect does, and the reason is deeper than sample size. The full CATE function, the treatment effect at every covariate value, is not a *pathwise-differentiable* parameter. Unlike the average treatment effect, it cannot be written so that a single influence function describes how it responds to small changes in the data distribution, and that property is what delivers ordinary root-$n$ confidence intervals. No general plug-in estimator of the entire CATE surface comes with valid confidence intervals. The principled tools in this chapter therefore target pathwise-differentiable *summaries* of the CATE instead of attaching confidence intervals directly to an estimated CATE surface: a subgroup-specific average effect, a projection of the CATE onto a few basis functions, or the variance-contribution parameter of te-VIM.
 
 ---
 
 ## Implementing causal forests in R {#sec-em-forests-r}
 
-We use the `grf` package [@athey2019grf].
+The `grf` package [@athey2019grf] fits causal forests. The code below simulates a cohort in which the treatment effect depends on one covariate, a baseline risk score, and then asks whether a forest fitted to those data recovers that dependence.
 
 ```{r}
 #| warning: false
@@ -244,6 +244,8 @@ summary(tau_hat)
 
 ### Visualizing CATE vs. risk score
 
+The simulation gave patients with a risk score above zero a larger treatment effect, so the question for the plot is a narrow one: do the forest's estimated CATEs rise at that boundary?
+
 ```{r}
 #| label: fig-cate-riskscore
 #| fig-cap: "CATE estimates from the causal forest, on the risk-difference scale, plotted against baseline risk score; one point per simulated patient, colored by whether the score is above zero. The black curve is a loess smooth of the estimates; the red line marks no effect."
@@ -259,13 +261,13 @@ ggplot(data.frame(risk_score = X$risk_score, tau_hat = tau_hat),
   theme_minimal()
 ```
 
-The simulation builds the effect into the log-odds of the outcome, so it is small on the risk-difference scale that the forest estimates, and the estimated CATEs scatter far more widely than the effect itself (@fig-cate-riskscore). The loess smooth stays below the no-effect line across the whole range of risk scores and rises only slightly past a score of zero. At this sample size the forest does not clearly recover the simulated heterogeneity, which is why forest output is a starting point for exploration, not a finding.
+The simulation builds the effect into the log-odds of the outcome, so the effect is small on the risk-difference scale that the forest estimates. The estimated CATEs scatter far more widely than the effect itself (@fig-cate-riskscore). The loess smooth stays below the no-effect line across the whole range of risk scores and rises only slightly past a score of zero. At this sample size the forest does not clearly recover the simulated heterogeneity, which is why forest output is a starting point for exploration and not a finding.
 
 ---
 
 ## Treatment-effect variable importance with TMLE {#sec-em-tevim}
 
-Causal forests give one predicted CATE per individual, handy for visualization and for forming high-benefit and low-benefit subgroups. They say less about *which* covariates are driving the heterogeneity: `grf` ranks covariates by how often the trees split on them, with no confidence intervals, and its `best_linear_projection()` gives intervals only for a linear summary of the CATE. Treatment-effect variable importance measures (te-VIM) fill that gap. The te-VIM parameter measures the contribution of each candidate effect modifier to the variance of the CATE. Li and colleagues [@li2026tevim] developed a TMLE for it ([arXiv:2309.13324](https://arxiv.org/abs/2309.13324)) that, like the one-step estimator, comes with confidence intervals, and the [`te_vim` repository](https://github.com/herbps10/te_vim) is their companion code.
+Causal forests give one predicted CATE per individual, which is useful for visualization and for forming high-benefit and low-benefit subgroups. They say less about *which* covariates are driving the heterogeneity. The `grf` package ranks covariates by how often the trees split on them, with no confidence intervals, and its `best_linear_projection()` gives intervals only for a linear summary of the CATE. Treatment-effect variable importance measures (te-VIM) fill that gap by measuring the contribution of each candidate effect modifier to the variance of the CATE. Li and colleagues [@li2026tevim] developed a TMLE for that parameter ([arXiv:2309.13324](https://arxiv.org/abs/2309.13324)) that, like the one-step estimator, comes with confidence intervals. The [`te_vim` repository](https://github.com/herbps10/te_vim) is their companion code.
 
 ### The idea in plain English
 
@@ -273,13 +275,13 @@ Let $\tau(W) = E[Y(1) - Y(0) \mid W]$ be the full conditional treatment effect g
 
 $$\Theta_s = E\big[(\tau(W) - \tau_s(W_{-s}))^2\big].$$
 
-In words: $\Theta_s$ measures how much the CATE would change, on average and squared, if covariate $W_s$ were left out of the conditioning set. A large $\Theta_s$ says that $W_s$ contributes meaningfully to treatment-effect heterogeneity; a small one says it does not. The squared form keeps the parameter non-negative and gives more weight to modifiers that produce large effect-scale differences in either direction.
+In words: $\Theta_s$ measures how much the CATE would change, on average and squared, if covariate $W_s$ were left out of the conditioning set. A large $\Theta_s$ says that $W_s$ contributes meaningfully to treatment-effect heterogeneity. A small one says it does not. The squared form keeps the parameter non-negative and gives more weight to modifiers that produce large effect-scale differences in either direction.
 
 ### Why TMLE is the right framework
 
-Naive plug-in estimation of $\Theta_s$ can be badly biased, because $\tau$ and $\tau_s$ are themselves estimated from the data. Working from the efficient influence function for $\Theta_s$, Li and colleagues compare three estimators: a simple substitution estimator (SS), a one-step estimating-equation estimator (EE), and a TMLE [@li2026tevim]. The TMLE and EE estimators are doubly robust and admit influence-function-based standard errors, so the analyst gets a confidence interval for the importance of each candidate modifier rather than a ranking alone. These intervals hold when a modifier does contribute ($\Theta_s > 0$). At $\Theta_s = 0$ the efficient influence function is zero for every observation, so the usual Wald interval is not a valid test of whether a covariate contributes at all.
+Naive plug-in estimation of $\Theta_s$ can be badly biased, because $\tau$ and $\tau_s$ are themselves estimated from the data. Working from the efficient influence function for $\Theta_s$, Li and colleagues compare three estimators: a simple substitution (SS) estimator, a one-step estimating-equation (EE) estimator, and a TMLE [@li2026tevim]. The TMLE and EE estimators are doubly robust and admit influence-function-based standard errors, so the analyst gets a confidence interval for the importance of each candidate modifier rather than a ranking alone. These intervals hold when a modifier does contribute ($\Theta_s > 0$). At $\Theta_s = 0$ the efficient influence function is zero for every observation, so the usual Wald interval is not a valid test of whether a covariate contributes at all.
 
-This complements causal forests well. The estimator targets a clearly defined causal parameter rather than a heuristic split-frequency count, it gives confidence intervals under flexible nuisance estimation, and it is interpretable: because $\Theta_s$ lives on the squared-CATE scale, analysts can compare the relative importance of candidate modifiers directly.
+The te-VIM estimator complements causal forests on three counts. It targets a clearly defined causal parameter instead of a heuristic split-frequency count. It gives confidence intervals under flexible nuisance estimation. And because $\Theta_s$ is on the squared-CATE scale, analysts can compare the relative importance of candidate modifiers directly.
 
 ### Implementation sketch
 
@@ -328,11 +330,11 @@ df_vim <- foreach(i = seq_along(ws), .combine = "rbind") %do% {
 }
 ```
 
-The output is a forest-plot-ready table with one $\Theta_s$ estimate (and 95% CI) per candidate modifier, separately for the substitution, one-step, and TMLE estimators. Analysts usually read the TMLE or EE columns and keep the SS column as a sanity check.
+The output is a forest-plot-ready table with one $\Theta_s$ estimate, and a 95% CI, per candidate modifier, separately for the substitution, one-step, and TMLE estimators. Analysts usually read the TMLE or EE columns and keep the SS column as a check on the other two.
 
 ### Comparison with causal forests
 
-Causal forests and te-VIM answer related but distinct questions, and they complement each other. The table also lists two tools for continuous exposures, EffectXshift and SuperNOVA (@tbl-hte-tools):
+Causal forests and te-VIM answer related but distinct questions, so @tbl-hte-tools sets out what each tool produces and what its inference will support. The table also covers two tools for continuous exposures, EffectXshift and SuperNOVA.
 
 | Tool | Output | Inference | Best use |
 |---|---|---|---|
@@ -343,7 +345,7 @@ Causal forests and te-VIM answer related but distinct questions, and they comple
 
 : Heterogeneity-discovery tools compared: output, inference, and best use. {#tbl-hte-tools}
 
-A typical workflow runs te-VIM first (or SuperNOVA, when exposures are continuous mixtures) to see which covariates contribute most to heterogeneity, then a causal forest, with all the confounders still in `X`, to visualize the CATE surface along those covariates. Confirmatory inference then comes from TMLE within subgroups defined by the most important modifier, estimated in independent data or prespecified for a follow-up study, because subgroups chosen by looking at the same data are not confirmatory.
+A typical workflow runs te-VIM first, or SuperNOVA when the exposures are continuous mixtures, to see which covariates contribute most to heterogeneity. A causal forest comes next, with all the confounders still in `X`, to visualize the CATE surface along those covariates. Confirmatory inference then comes from TMLE within subgroups defined by the most important modifier, estimated in independent data or prespecified for a follow-up study, because subgroups chosen by looking at the same data are not confirmatory.
 
 :::{.callout-warning}
 ## Same caveats apply
@@ -354,9 +356,7 @@ te-VIM, EffectXshift, and SuperNOVA are all heterogeneity-discovery tools. The s
 
 ## Subgrouping using CATE estimates
 
-We can create subgroups such as:
-
-- "High predicted benefit" vs "low predicted benefit"
+One common use of a forest's output is to sort patients into a high predicted benefit group and a low predicted benefit group, usually by splitting the estimated CATEs at their median. The code below forms those two groups and reports the mean estimated CATE in each.
 
 ```{r, eval=FALSE}
 threshold <- median(tau_hat)
@@ -377,17 +377,13 @@ res %>%
   )
 ```
 
-This is **exploratory**, not confirmatory.  
-It can inform:
-
-- Hypothesis generation  
-- Prespecified subgroup definitions in future trials  
+The two group means describe how far apart the forest places the top and bottom halves of the cohort. They are a summary of the estimated CATEs, not an estimate of a causal contrast between two prespecified subgroups: splitting at the median of the same estimates that defined the groups separates them to some degree even when the true effect is constant. So the groups are exploratory. They are useful for generating hypotheses and for defining prespecified subgroups in a future trial, and the effect within each group has to be re-estimated in independent data before it can be reported as effect modification.
 
 ---
 
 ## Choosing among the discovery tools
 
-Use **TMLE in prespecified subgroups** when you already know which subgroups to interrogate; the estimator is doubly robust, targets a clearly defined parameter, and supports valid confidence intervals. Reach for **causal forests** when you want the data to show you where heterogeneity sits, especially to visualize an individual-level CATE surface. Reach for **te-VIM** when you want a ranked, inferentially principled answer to *which covariates drive heterogeneity* for a binary or modest-cardinality treatment. And reach for **EffectXshift** or **SuperNOVA** when the exposure of interest is continuous (a dose, a pollutant concentration, a mixture component) and the natural causal estimand is a stochastic-intervention shift rather than a fixed binary contrast. The strongest analyses combine these: a discovery tool to rank candidate modifiers, a causal forest or visualization step to inspect the leading modifiers, and TMLE within subgroups prespecified before the discovery step, or confirmed in new data, for confirmatory inference.
+Which tool fits depends on what you already know and on what the exposure looks like. TMLE in prespecified subgroups is the choice when you already know which subgroups to interrogate. The estimator is doubly robust, targets a clearly defined parameter, and supports valid confidence intervals. Causal forests suit the case where you want the data to show you where heterogeneity sits, especially when an individual-level CATE surface is worth visualizing. te-VIM answers *which covariates drive heterogeneity* with a ranking that carries confidence intervals, for a binary or modest-cardinality treatment. EffectXshift and SuperNOVA take over when the exposure of interest is continuous (a dose, a pollutant concentration, a mixture component) and the natural causal estimand is a stochastic-intervention shift rather than a fixed binary contrast. The strongest analyses combine these: a discovery tool to rank candidate modifiers, a causal forest or visualization step to inspect the leading modifiers, and TMLE within subgroups prespecified before the discovery step, or confirmed in new data, for confirmatory inference.
 
 ---
 
@@ -396,16 +392,18 @@ Use **TMLE in prespecified subgroups** when you already know which subgroups to 
 :::{.callout-warning}
 ## The multiple-comparisons trap
 
-Testing 20 subgroups at $\alpha = 0.05$ is expected to produce one apparently significant finding by chance alone when every null hypothesis is true. The defenses: prespecify the main effect modifiers, correct for multiplicity (false-discovery rate or family-wise error rate), emphasize uncertainty, treat causal-forest and te-VIM findings as exploratory, and always present the overall ATE alongside any heterogeneity results [@kent2020path; @knol2012recommendations]. When several subgroup effects are tested at once, methods for simultaneous subgroup inference give confidence statements that hold jointly across the subgroups rather than one at a time [@wei2023simultaneous].
+Testing 20 subgroups at $\alpha = 0.05$ is expected to produce one subgroup that crosses that threshold by chance alone when every null hypothesis is true. Several defenses apply: prespecify the main effect modifiers, correct for multiplicity (false-discovery rate or family-wise error rate), emphasize uncertainty, treat causal-forest and te-VIM findings as exploratory, and always present the overall ATE alongside any heterogeneity results [@kent2020path; @knol2012recommendations]. When several subgroup effects are tested at once, methods for simultaneous subgroup inference give confidence statements that hold jointly across the subgroups rather than one at a time [@wei2023simultaneous].
 :::
 
 ### Do not rank subgroup effects mechanically
 
-Subgroup effects should not be ranked mechanically unless they are estimated on the same scale, for the same target population, over the same follow-up period, and with comparable support [@westreich2013table2]. A larger effect estimate in one subgroup may reflect a higher baseline risk, a different covariate distribution, or poorer support there rather than a more important biological mechanism. The same caveat applies to comparisons across studies and across analyses that use different adjustment sets. Before headlining one subgroup as "where the drug works best," confirm the comparison is anchored to a single estimand and a single target population.
+Subgroup effects should not be ranked mechanically unless they are estimated on the same scale, for the same target population, over the same follow-up period, and with comparable support [@westreich2013table2]. A larger effect estimate in one subgroup may reflect a higher baseline risk, a different covariate distribution, or poorer support there rather than a more important biological mechanism. The same caveat applies to comparisons across studies and across analyses that use different adjustment sets. Before reporting one subgroup as the place where the drug works best, confirm that the comparison is anchored to a single estimand and a single target population.
 
 ---
 
 ## Example: combining TMLE and causal forests
+
+Heterogeneity only means something against an average, so the population effect and the CATE surface belong in the same report. The code below estimates the ATE with TMLE on the simulated cohort the forest already used, so the two outputs refer to the same patients and the same covariates and differ only in the estimand they target.
 
 ```{r, eval=FALSE}
 # Step 1: ATE with TMLE
@@ -438,7 +436,7 @@ See the [Running Case Study](00-case-study.qmd) for the full data description. E
 
 We prespecify two subgroups by splitting baseline CD4 at its median. Two groups, rather than many fine bins, keep each stratum large enough to support a within-stratum effect estimate. That is the first defense against the positivity problem described in @sec-em-identification.
 
-**Step 1: check positivity within each stratum before estimating anything.** A subgroup CATE is only identified where both treated and untreated patients exist across the confounder distribution *inside that subgroup*. The diagnostic below refits the propensity model within each CD4 group and reports the size of each treatment arm, the number of deaths, and the range of within-stratum propensity scores. It uses base R only, so it runs without the targeted-learning packages.
+Positivity comes first, before anything is estimated, and it has to be checked inside each stratum separately. A subgroup CATE is only identified where both treated and untreated patients exist across the confounder distribution *inside that subgroup*. The diagnostic below refits the propensity model within each CD4 group and reports the size of each treatment arm, the number of deaths, and the range of within-stratum propensity scores. It uses base R only, so it runs without the targeted-learning packages.
 
 ```{r}
 #| code-fold: true
@@ -471,9 +469,9 @@ positivity_by_group <- lapply(
 do.call(rbind, positivity_by_group)
 ```
 
-In this cohort neither stratum strains positivity. HAART is more common in the low-CD4 stratum, but `r positivity_by_group$low_cd4$n_untreated` of its `r positivity_by_group$low_cd4$n` patients are untreated, and its estimated propensity scores run from `r positivity_by_group$low_cd4$ps_min` to `r positivity_by_group$low_cd4$ps_max`, none of them near 1. A small untreated arm with propensity scores clustered near 1 is the configuration that inflates inverse-probability weights and lets g-computation extrapolate silently (@sec-positivity-overlap). A subgroup whose CATE rests on a handful of untreated patients is fragile no matter which estimator you use.
+In this cohort neither stratum strains positivity. HAART is more common in the low-CD4 stratum, but `r positivity_by_group$low_cd4$n_untreated` of its `r positivity_by_group$low_cd4$n` patients are untreated, and its estimated propensity scores run from `r positivity_by_group$low_cd4$ps_min` to `r positivity_by_group$low_cd4$ps_max`, none of them near 1. A small untreated arm with propensity scores clustered near 1 is the configuration that inflates inverse-probability weights and lets g-computation extrapolate silently (@sec-positivity-overlap). A subgroup whose CATE rests on a few untreated patients is fragile no matter which estimator you use.
 
-**Step 2: estimate the subgroup-specific effect with TMLE**, but only in strata that passed the positivity check (here, both). The stratifying variable (CD4 group) is excluded from `W`; the within-stratum confounders are age, sex, and baseline CD4 on the square-root scale. In this simulated cohort, treatment means ever initiating HAART during follow-up, which builds in immortal time bias (@sec-design-time-zero) that can differ between the CD4 strata, so treat the subgroup estimates as a demonstration of the method, not as estimates of how the effect of HAART varies.
+Estimate the subgroup-specific effect with TMLE next, but only in the strata that passed the positivity check, which here means both of them. The stratifying variable (CD4 group) is excluded from `W`. The within-stratum confounders are age, sex, and baseline CD4 on the square-root scale. In this simulated cohort, treatment means ever initiating HAART during follow-up, which builds in immortal time bias (@sec-design-time-zero) that can differ between the CD4 strata, so treat the subgroup estimates as a demonstration of the method, not as estimates of how the effect of HAART varies.
 
 ```{r}
 #| eval: false
@@ -511,7 +509,7 @@ With only `r sum(haart_baseline$died)` deaths spread across `r format(nrow(haart
 - Define causal estimands (CATE, subgroup-specific ATE) before looking at the data. Use TMLE for confirmatory subgroup effects, causal forests for exploratory CATE surfaces, and te-VIM for inferential ranking of candidate modifiers.
 - Positivity and multiple comparisons are the two biggest threats in subgroup analyses.
 - Report the overall ATE first, prespecify subgroups, correct for multiplicity, and label exploratory findings as such. When the scale of heterogeneity matters (additive vs. multiplicative), report effect modification on both scales, as @knol2012recommendations recommend, and recode a preventive exposure so that its reference category has the lowest risk, following @knol2011preventive.
-- Effect modification (this chapter) and causal interaction (@sec-interactions-rwe) answer related but distinct scientific questions; the two chapters are complementary.
+- Effect modification (this chapter) and causal interaction (@sec-interactions-rwe) answer related but distinct scientific questions, and the two chapters are complementary.
 :::
 
 ### Bridge to optimal treatment rules
@@ -549,7 +547,7 @@ This is an **exploratory** finding. Causal forests are data-adaptive methods tha
 <details>
 <summary><strong>Q2. Why is positivity especially fragile in subgroup analyses compared to the overall ATE analysis?</strong></summary>
 
-Positivity requires that both treated and untreated individuals exist within every stratum of confounders. When you slice the data into subgroups, the sample size in each stratum shrinks, so it becomes increasingly likely that some confounder-by-treatment combinations have zero or near-zero representation. For example, if you estimate the ATE among patients over 80 with CKD stage 4, there may be very few untreated individuals in that subgroup, so the estimate there leans on extrapolation; if no one in the subgroup could have gone untreated, the effect there is not identified at all. The overall ATE analysis pools across subgroups and is therefore less vulnerable to these sparse-data positivity violations.
+Positivity requires that both treated and untreated individuals exist within every stratum of confounders. When you slice the data into subgroups, the sample size in each stratum shrinks, so it becomes increasingly likely that some confounder-by-treatment combinations have zero or near-zero representation. For example, if you estimate the ATE among patients over 80 with CKD stage 4, there may be very few untreated individuals in that subgroup, so the estimate there leans on extrapolation. If no one in the subgroup could have gone untreated, the effect there is not identified at all. The overall ATE analysis pools across subgroups and is therefore less vulnerable to these sparse-data positivity violations.
 
 </details>
 
@@ -562,7 +560,7 @@ TMLE is designed for confirmatory inference on prespecified subgroups or estiman
 
 ## What comes next
 
-Effect modification analysis raises a natural follow-up: when two distinct exposures act jointly, does their combined effect depart from what each one alone predicts? That is the question of *causal interaction*, taken up in @sec-interactions-rwe. The diagnostics chapter (@sec-advanced-diagnostics) shows how to check whether identifiability and modeling assumptions are credible enough to support either kind of analysis.
+Effect modification analysis raises a natural follow-up: when two distinct exposures act jointly, does their combined effect depart from what each one alone predicts? That is the question of *causal interaction*, which @sec-interactions-rwe takes up with estimands built from four counterfactual means rather than a contrast of two. @sec-advanced-diagnostics adds the checks that show whether the identifiability and modeling assumptions behind either kind of analysis are credible enough to support it.
 
 ```{r}
 sessionInfo()
