@@ -28,7 +28,7 @@ library(tidyverse)
 ```
 
 
-## What this chapter is about
+## Overview
 
 Earlier chapters introduced longitudinal targeted maximum likelihood estimation (L-TMLE) for static interventions, such as "always maintain high adherence", and previewed longitudinal modified treatment policies (LMTP), which shift treatment instead of fixing it. Both are needed for a clinically important question: how do two antiretroviral drugs compare once we account for realistic adherence patterns? What we develop here are the shift methods specific to adherence and forgiveness. For the full LMTP workflow on a dynamic treatment rule, from question to estimate, see @sec-applied-lmtp.
 
@@ -333,7 +333,7 @@ ggplot(oracle, aes(adherence, risk, color = Drug)) +
 The solid lines are the causal forgiveness curves: the failure risk that would obtain if adherence were set to each level, with health allowed to respond. The open points are the crude failure rates among patients whose observed average adherence fell in each bin. Within each drug, the crude points tend to lie above the causal curve at low adherence and below it at high adherence. Low-adherence patients are sicker for reasons the crude comparison attributes to adherence, so the crude comparison overstates both the cost of poor adherence and the benefit of good adherence. That is the bias the feedback loop predicts, and it establishes that an adherence-response relationship read off the observed data cannot stand in for a forgiveness curve, even within a single drug. This within-drug gap is treatment-confounder feedback, a separate issue from the confounding by indication that distorts the cross-drug comparison. Reading each drug's curve against its own crude points keeps the two from being conflated.
 
 
-## Two estimands, and the estimator each one needs
+## Estimands and estimators
 
 The forgiveness question can be made precise in two ways, and they call for different estimators.
 
@@ -521,7 +521,7 @@ lmtp_contrast(fit_A, ref = fit_B, type = "additive")
 
 This cross-regimen risk difference is the forgiveness estimand. It asks how much the failure risk differs between drugs when both arms are held to the same adherence regime, so the adherence rule is fixed and only the drug changes. The shift-versus-natural contrast within a single arm, `lmtp_contrast(fit_shift, ref = fit_natural, type = "additive")`, does the opposite: it leaves the drug as observed and changes the adherence rule, which answers the policy question "what would a universal 5 percentage point adherence program achieve?". For a static-regime risk difference, swap the arm's adherence rule for `make_static_pdc_shift(value)` on the PDC nodes, keeping `mtp = TRUE`.
 
-### Quantile shift: what if Drug B adhered like Drug A?
+### Quantile shift intervention
 
 The quantile shift maps each Drug B patient's PDC to the matching quantile of Drug A's PDC, block by block, so a patient at the 30th percentile of Drug B's adherence moves to the 30th percentile of Drug A's. Like the capped additive shift, this rule is defined relative to the patient's own natural value of adherence, here through that patient's rank within their own drug's distribution.
 
@@ -582,6 +582,276 @@ Read the shift estimate alongside the static curve. Under practical positivity v
 ## Connection to mediation
 
 The quantile-matching analysis gives an informal decomposition of the total drug effect into an adherence-mediated component and a pharmacological (forgiveness) component. It is an approximation based on distribution shifts, not a formal mediation analysis. A formal analysis defines the direct and indirect effects as estimands in their own right, and it needs identification conditions of its own, including no unmeasured confounding of the adherence-outcome relationship. Adherence here is shaped by the patient's changing health, which the drug also affects, so the relevant results are those for a mediator with a treatment-induced confounder [@vanderweele2014mediation]. Semiparametric efficient estimators for that setting are given in @tchetgen2012mediation and implemented in the [`crumble`](https://github.com/nt-williams/crumble) R package. This handbook does not develop that framework.
+
+
+## Estimating the treatment-switching estimands {#sec-switching-lmtp}
+
+@sec-estimand-switching set up a simulated safety cohort in which patients on drug A or drug B switch to a third therapy when a toxicity marker rises, and it computed the true 12-month risk of an adverse event under five strategies for the switch. This section estimates them. A switch is the far end of nonadherence, and the tools of this chapter carry over. Sustained use is a static intervention on the indicators of staying on the drug, like the static adherence regime above. Halving the switching probability is an intervention defined relative to each patient's own switching, like the feasible shift. The while-on-treatment and composite strategies need no intervention on switching, only a redefined outcome. The principal stratum needs a different estimator, principal-score weighting.
+
+### The simulation and the data layout
+
+The data-generating functions are those of @sec-estimand-switching, defined again here because chapters do not share objects. The true values come from the same 200,000 simulated patients, followed under each drug with switching as it happens, removed, or halved. The analysis draw has 2,500 patients, half the size used in @sec-estimand-switching, which keeps the run time of the fits to about a minute. As there, one analysis draw illustrates how each strategy is coded and estimated. Whether the estimators are unbiased and their intervals cover at the nominal rate is a question for many repeated draws, which this section does not run.
+
+```{r}
+#| label: switch-dgp
+# Same data-generating process as in the estimand chapter
+sw_patients <- function(n, K = 12) {
+  comorb <- rbinom(n, 1, 0.3)
+  list(
+    n = n, K = K,
+    base = data.frame(
+      age    = rnorm(n),                    # standardized age
+      comorb = comorb,                      # comorbidity present
+      L_1    = rnorm(n, 0.4 * comorb, 1)    # marker at the start of treatment
+    ),
+    u_drug   = runif(n),
+    e_marker = matrix(rnorm(n * K, 0, 0.3), n, K),
+    u_switch = matrix(runif(n * K), n, K),
+    v_event  = matrix(rlogis(n * K), n, K)
+  )
+}
+sw_draw_drug <- function(p) {
+  as.integer(p$u_drug < plogis(0.2 - 0.6 * p$base$L_1 + 0.2 * p$base$age))
+}
+sw_follow <- function(p, a, switch_factor = 1) {
+  n <- p$n; K <- p$K; b <- p$base
+  a <- rep(a, length.out = n)
+  rise <- 0.03 + 0.12 * a
+  L <- matrix(NA_real_, n, K)
+  L[, 1] <- b$L_1
+  excess <- 0
+  on_drug <- rep(1, n)
+  switch_month <- event_month <- rep(Inf, n)
+  for (t in 1:K) {
+    if (t > 1) {
+      excess <- 0.8 * excess + rise * on_drug
+      L[, t] <- b$L_1 + excess + p$e_marker[, t]
+      i <- which(on_drug == 1)
+      p_switch <- switch_factor *
+        plogis(-5.0 + 0.6 * a[i] + 1.0 * L[i, t] + 0.2 * b$age[i])
+      new_switch <- i[p$u_switch[i, t] < p_switch]
+      switch_month[new_switch] <- t
+      on_drug[new_switch] <- 0
+    }
+    lp_event <- -5.8 + 0.7 * L[, t] + 0.4 * b$age + 0.5 * b$comorb +
+      0.5 * a * on_drug
+    new_event <- event_month == Inf & p$v_event[, t] < lp_event
+    event_month[new_event] <- t
+  }
+  list(L = L, event_month = event_month, switch_month = switch_month)
+}
+
+# True risk differences (drug A minus drug B) from 200,000 patients
+set.seed(20261208)
+sw_big <- sw_patients(200000)
+sw_cf <- list(
+  nat_A  = sw_follow(sw_big, 1),      nat_B  = sw_follow(sw_big, 0),
+  stay_A = sw_follow(sw_big, 1, 0),   stay_B = sw_follow(sw_big, 0, 0),
+  half_A = sw_follow(sw_big, 1, 0.5), half_B = sw_follow(sw_big, 0, 0.5))
+sw_any  <- function(f) mean(f$event_month <= 12)
+sw_wot  <- function(f) mean(f$event_month < f$switch_month & f$event_month <= 12)
+sw_comp <- function(f) mean(pmin(f$event_month, f$switch_month) <= 12)
+sw_stratum <- sw_cf$nat_A$switch_month == Inf & sw_cf$nat_B$switch_month == Inf
+sw_true_rd <- with(sw_cf, c(
+  sustained_use      = sw_any(stay_A) - sw_any(stay_B),
+  halved             = sw_any(half_A) - sw_any(half_B),
+  while_on_treatment = sw_wot(nat_A) - sw_wot(nat_B),
+  composite          = sw_comp(nat_A) - sw_comp(nat_B),
+  principal_stratum  = mean(nat_A$event_month[sw_stratum] <= 12) -
+                       mean(nat_B$event_month[sw_stratum] <= 12),
+  treatment_policy   = sw_any(nat_A) - sw_any(nat_B)))
+```
+
+In the notation of this book, $A$ is the initial drug, $W$ holds age, comorbidity and the baseline marker $L_1$, and $L_t$ is the marker at the visit that opens month $t$. We write $A_t = 1$ while the patient is still on the initial drug in month $t$ and $A_t = 0$ from the month of the switch onward. Everyone takes the initial drug in month 1, so the treatment process is $(A, A_2, \dots, A_{12})$, and sustained use is the regime that sets $A = a$ and $A_2 = \dots = A_{12} = 1$. `lmtp` takes one row per patient and one column per variable per month. The code below builds the columns that all four fits draw on. `on_t` holds $A_t$, `Y_t` marks any event by month $t$, `Yw_t` marks an event before any switch, `D_t` marks a switch that came first (the competing event of the while-on-treatment strategy), and `Yc_t` marks the composite of the event or a switch. Nobody is lost to follow-up in this simulation, so the fits need no censoring columns. With loss to follow-up, the `cens` argument would take them.
+
+```{r}
+#| label: switch-wide
+set.seed(20261210)
+sw_K <- 12
+sw_p <- sw_patients(2500)
+sw_A <- sw_draw_drug(sw_p)
+sw_obs <- sw_follow(sw_p, sw_A)
+
+sw_wide <- with(sw_obs, {
+  d <- data.frame(sw_p$base, A = sw_A)
+  for (t in 2:sw_K) d[[paste0("L_", t)]]  <- L[, t]
+  for (t in 2:sw_K) d[[paste0("on_", t)]] <- as.integer(switch_month > t)
+  for (t in 1:sw_K) {
+    d[[paste0("Y_", t)]]  <- as.integer(event_month <= t)
+    d[[paste0("Yw_", t)]] <- as.integer(event_month <= t & event_month < switch_month)
+    d[[paste0("D_", t)]]  <- as.integer(switch_month <= t & switch_month <= event_month)
+    d[[paste0("Yc_", t)]] <- as.integer(pmin(event_month, switch_month) <= t)
+  }
+  d
+})
+```
+
+### Interventions and learners
+
+Each strategy is a shift function that returns the treatment a patient would receive under it. `sw_set_drug()` fixes the initial drug and leaves switching as it happened, which serves the while-on-treatment and composite strategies. `sw_stay_on()` also sets every $A_t$ to 1. `sw_halve_switching()` looks at each patient who switched in month $t$, keeps the switch with probability one half, and otherwise keeps the patient on the drug for that month, so the switching probability given the history is halved. A patient who switched in an earlier month stays switched. Because this rule depends on each patient's own value of $A_t$ and on a random draw, it is a stochastic modified treatment policy [@diaz2021lmtp; @wen2023ipsi]. It is fit with `mtp = TRUE`, so that `lmtp` estimates its density ratio by classifying the shifted against the observed data. The static interventions use `mtp = FALSE`.
+
+The Super Learner library has one linear learner (`SL.glm`) and one spline learner (`SL.earth`). Tree ensembles are left out because they would lengthen the render considerably, and with only a few covariates in each month's model the splines can already fit the nonlinear terms and interactions that trees would add. Two cross-fitting folds and two Super Learner folds also keep the run time down. A real analysis would use more of each.
+
+```{r}
+#| label: switch-shifts
+sw_W   <- c("age", "comorb", "L_1")
+sw_trt <- c("A", paste0("on_", 2:sw_K))           # A, then A_2, ..., A_12
+sw_tv  <- c(list(NULL), lapply(2:sw_K, function(t) paste0("L_", t)))
+sw_lib <- c("SL.glm", "SL.earth")
+
+sw_set_drug <- function(a) function(data, trt) rep(a, nrow(data))
+sw_stay_on <- function(a) function(data, trt) {
+  if (trt == "A") rep(a, nrow(data)) else rep(1L, nrow(data))
+}
+sw_halve_switching <- function(a) function(data, trt) {
+  if (trt == "A") return(rep(a, nrow(data)))
+  t <- as.integer(sub("on_", "", trt))
+  on_before <- if (t == 2) rep(1L, nrow(data)) else data[[paste0("on_", t - 1)]]
+  on_now <- data[[trt]]
+  switches_now <- on_before == 1 & on_now == 0
+  undo <- switches_now & runif(nrow(data)) < 0.5    # prevent half of the switches
+  on_now[undo] <- 1L
+  on_now
+}
+
+# Fit one strategy under drug A and under drug B
+sw_sdr <- function(shift_for, outcome, trt = "A", mtp = FALSE, ...) {
+  lapply(c(drug_A = 1, drug_B = 0), function(a) {
+    set.seed(2027)
+    lmtp_sdr(sw_wide, trt = trt, outcome = outcome, baseline = sw_W,
+             time_vary = sw_tv, shift = shift_for(a), mtp = mtp,
+             outcome_type = "survival", ...,
+             learners_trt = sw_lib, learners_outcome = sw_lib, folds = 2,
+             control = lmtp_control(.learners_outcome_folds = 2,
+                                    .learners_trt_folds = 2))
+  })
+}
+```
+
+### Sequentially doubly robust fits
+
+The four fits below differ only in the outcome columns, the treatment columns and the shift. Sustained use and halved switching intervene on $(A, A_2, \dots, A_{12})$ and use the any-event outcome. While on treatment and composite intervene on $A$ alone. The while-on-treatment fit passes the switch to `compete`, which makes `lmtp` treat a patient as no longer at risk after a switch, as it does after the event, so the estimate is the cumulative incidence of the event before any switch [@young2020failure; @diaz2024survival]. The classifiers for months in which a patient's treatment is already fixed (a switched patient stays switched) print warnings about fitted probabilities of 0 or 1. These are expected and are suppressed here.
+
+```{r}
+#| label: switch-sdr
+#| message: false
+#| warning: false
+sw_fits <- list(
+  sustained_use = sw_sdr(sw_stay_on, paste0("Y_", 1:sw_K), trt = sw_trt),
+  halved        = sw_sdr(sw_halve_switching, paste0("Y_", 1:sw_K),
+                         trt = sw_trt, mtp = TRUE),
+  while_on_treatment = sw_sdr(sw_set_drug, paste0("Yw_", 1:sw_K),
+                              compete = paste0("D_", 1:sw_K)),
+  composite     = sw_sdr(sw_set_drug, paste0("Yc_", 1:sw_K)))
+
+# lmtp reports survival, so the risk is 1 - estimate and the risk difference
+# is minus the survival difference
+sw_risk_contrast <- function(fits) {
+  ct <- lmtp_contrast(fits$drug_A, ref = fits$drug_B,
+                      type = "additive")$estimates
+  data.frame(risk_A = 1 - fits$drug_A$estimate@x,
+             risk_B = 1 - fits$drug_B$estimate@x,
+             RD = -ct$estimate, RD_low = -ct$conf.high, RD_high = -ct$conf.low)
+}
+sw_est <- do.call(rbind, lapply(sw_fits, sw_risk_contrast))
+sw_est$true_RD <- sw_true_rd[rownames(sw_est)]
+```
+
+@tbl-switching-sdr sets each estimate beside the true risk difference from @sec-estimand-switching. Its purpose is to check each coding against its own strategy's truth. The four truths differ enough that a coding which targeted the wrong strategy would stand out.
+
+```{r}
+#| label: tbl-switching-sdr
+#| tbl-cap: "Sequentially doubly robust estimates of the 12-month risk of the adverse event under four strategies for treatment switching, in one analysis draw of 2,500 simulated patients. Risk differences are drug A minus drug B, in percentage points, with 95% confidence intervals from the influence function. True risk differences come from 200,000 simulated patients followed under both drugs."
+sw_pct <- function(x, d = 1) sprintf(paste0("%.", d, "f%%"), 100 * x)
+sw_pp  <- function(x) sprintf("%.1f", 100 * x)
+knitr::kable(data.frame(
+  Strategy = c("Hypothetical (sustained use)", "Halved switching",
+               "While on treatment", "Composite"),
+  `Risk, drug A` = sw_pct(sw_est$risk_A),
+  `Risk, drug B` = sw_pct(sw_est$risk_B),
+  `Risk difference (95% CI)` = sprintf("%s (%s, %s)", sw_pp(sw_est$RD),
+                                       sw_pp(sw_est$RD_low), sw_pp(sw_est$RD_high)),
+  `True risk difference` = sw_pp(sw_est$true_RD),
+  check.names = FALSE), align = "lrrrr", row.names = FALSE)
+sw_n_cover <- sum(sw_est$RD_low <= sw_est$true_RD & sw_est$true_RD <= sw_est$RD_high)
+```
+
+In this draw, `r sw_n_cover` of the four 95% intervals contain the true risk difference.`r if (sw_n_cover < 4) " A 95% interval misses its target in about one draw in twenty, so a miss among four intervals from a single draw says little about the estimator." else ""` The true value for halved switching, `r sw_pp(sw_true_rd["halved"])` percentage points, lies between the treatment-policy value of `r sw_pp(sw_true_rd["treatment_policy"])` and the sustained-use value of `r sw_pp(sw_true_rd["sustained_use"])`, as expected for an intervention that prevents half of the switches.
+
+The two interventions on switching weight the patients differently, and the density ratios that `lmtp` stores show how. Under sustained use, only patients who stayed on the drug in every month contribute, and each month's ratio is the inverse of the estimated probability of staying. Under halved switching, patients who switched contribute as well, and the ratio for a month in which a patient stayed is smaller than under sustained use. A patient's cumulative ratio is the product of the monthly ratios.
+
+```{r}
+#| label: switch-weights
+sw_max_weight <- sapply(sw_fits[c("sustained_use", "halved")], function(f)
+  max(apply(f$drug_A$density_ratios, 1, prod)))
+sw_max_weight
+```
+
+For the drug A fits, the largest cumulative ratio is `r sprintf("%.1f", sw_max_weight["sustained_use"])` under sustained use and `r sprintf("%.1f", sw_max_weight["halved"])` under halved switching. Both are modest here, because few patients have a monthly switching probability near one. In a cohort where patients with a high marker nearly always switch, the sustained-use ratios would grow with every month such a patient had to stay, and the estimate would rest on a few patients [@petersen2012diagnosing]. The halved-switching intervention then remains estimable with smaller weights, at the price of answering a different question, the effect of a switching rate half that of routine care.
+
+### Principal stratum
+
+No intervention in `lmtp` describes the principal stratum, because membership depends on how a patient would switch under both drugs. Principal-score weighting identifies its risks under two assumptions that the data cannot check [cite: Ding and Lu 2017, principal score weighting under monotonicity and principal ignorability]. Monotonicity requires that a patient who would stay on drug A for 12 months would also stay on drug B, which holds in this simulation by construction. Principal ignorability requires that, given $W$, staying is unrelated to the potential outcomes. It holds only approximately here, because the monthly marker noise drives both switching and the event and is not part of $W$.
+
+Under these assumptions, the drug A patients observed to stay for 12 months are members of the stratum. The drug B patients observed to stay include members and patients who would have switched on drug A. Weighting each drug B stayer by $\pi_1(W)/\pi_0(W)$, where $\pi_a(W)$ is the probability of staying for 12 months on drug $a$ given $W$, makes the drug B stayers represent the stratum. Both arms are also weighted by the inverse of the propensity score of their initial drug, to remove confounding of the drug choice. The analysis restricted to observed persisters uses the same propensity weights without the ratio of principal scores, so the two estimators differ in that one factor only. The intervals are percentile intervals from 200 bootstrap resamples.
+
+```{r}
+#| label: switch-principal
+sw_ps_data <- data.frame(sw_p$base, A = sw_A,
+                         Y = as.integer(sw_obs$event_month <= 12),
+                         stays = as.integer(sw_obs$switch_month > 12))
+
+# Weighted 12-month risks among patients who stayed on their initial drug.
+# principal = TRUE multiplies drug B weights by pi_1(W) / pi_0(W).
+sw_psw <- function(d, principal = TRUE) {
+  g1 <- fitted(glm(A ~ age + comorb + L_1, family = binomial, data = d))
+  stay_prob <- function(a) predict(
+    glm(stays ~ age + comorb + L_1, family = binomial, data = d[d$A == a, ]),
+    newdata = d, type = "response")
+  w <- ifelse(d$A == 1, 1 / g1, 1 / (1 - g1))
+  if (principal) w <- ifelse(d$A == 1, w, w * stay_prob(1) / stay_prob(0))
+  risk <- function(a) {
+    keep <- d$A == a & d$stays == 1
+    weighted.mean(d$Y[keep], w[keep])
+  }
+  c(risk_A = risk(1), risk_B = risk(0), RD = risk(1) - risk(0))
+}
+sw_boot <- function(principal, B = 200) {
+  rd <- replicate(B, sw_psw(sw_ps_data[sample(nrow(sw_ps_data), replace = TRUE), ],
+                            principal)["RD"])
+  c(sw_psw(sw_ps_data, principal), RD_low = unname(quantile(rd, 0.025)),
+    RD_high = unname(quantile(rd, 0.975)))
+}
+set.seed(2028)
+sw_ps <- rbind(principal_score = sw_boot(TRUE), persisters = sw_boot(FALSE))
+
+# The same two estimators on the observed data of all 200,000 patients
+sw_big_A <- sw_draw_drug(sw_big)
+sw_big_obs <- sw_follow(sw_big, sw_big_A)
+sw_big_data <- data.frame(sw_big$base, A = sw_big_A,
+                          Y = as.integer(sw_big_obs$event_month <= 12),
+                          stays = as.integer(sw_big_obs$switch_month > 12))
+sw_ps_large <- rbind(principal_score = sw_psw(sw_big_data, TRUE),
+                     persisters = sw_psw(sw_big_data, FALSE))
+```
+
+@tbl-switching-principal compares the two estimators. The last two columns separate what each estimator targets from the sampling error of one analysis draw: each estimator computed once on the observed data of all 200,000 patients, where sampling error is negligible, and the true principal-stratum risk difference.
+
+```{r}
+#| label: tbl-switching-principal
+#| tbl-cap: "Principal-score weighting and the analysis restricted to observed persisters for the principal stratum of patients who would stay on their initial drug for 12 months whichever drug they started. Risk differences are drug A minus drug B, in percentage points. The first columns are from one analysis draw of 2,500 simulated patients, with 95% percentile bootstrap intervals. The column for 200,000 patients applies each estimator to the observed data of the large simulated cohort, and the last column is the true risk difference in the stratum."
+knitr::kable(data.frame(
+  Estimator = c("Principal-score weighting", "Observed persisters"),
+  `Risk, drug A` = sw_pct(sw_ps[, "risk_A"]),
+  `Risk, drug B` = sw_pct(sw_ps[, "risk_B"]),
+  `Risk difference (95% CI)` = sprintf("%s (%s, %s)", sw_pp(sw_ps[, "RD"]),
+                                       sw_pp(sw_ps[, "RD_low"]), sw_pp(sw_ps[, "RD_high"])),
+  `Risk difference, 200,000 patients` = sw_pp(sw_ps_large[, "RD"]),
+  `True risk difference` = sw_pp(sw_true_rd["principal_stratum"]),
+  check.names = FALSE), align = "lrrrrr", row.names = FALSE)
+```
+
+In the 200,000 patients, principal-score weighting gives `r sw_pp(sw_ps_large["principal_score", "RD"])` percentage points against a true `r sw_pp(sw_true_rd["principal_stratum"])`. The two need not coincide, because principal ignorability holds only approximately in this simulation. The analysis restricted to observed persisters gives `r sw_pp(sw_ps_large["persisters", "RD"])`. The two estimators weight the drug A persisters in the same way, so their drug A risks agree, and under monotonicity those patients are members of the stratum. The persister analysis has a higher drug B risk, `r sw_pct(sw_ps_large["persisters", "risk_B"])` against `r sw_pct(sw_ps_large["principal_score", "risk_B"])`, because the drug B persisters include patients whose marker would have made them switch on drug A, and those patients have a higher risk of the event. The persister analysis therefore compares two different populations, and a larger sample would not move it toward the principal-stratum effect.
 
 
 ## Sources and further reading

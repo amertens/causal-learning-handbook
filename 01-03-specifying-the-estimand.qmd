@@ -74,12 +74,12 @@ ICH E9(R1) names five strategies for handling an intercurrent event, set out in 
 @sec-tte-competing carries these strategies into targeted maximum likelihood estimation (TMLE) for survival outcomes, where the intercurrent event has a time attached and the implementations become more involved. Choosing a strategy comes before choosing an estimator, and the choice matters as much for a plain binary endpoint at twelve months as for a time-to-event analysis.
 
 ::: {.callout-tip}
-## Censoring is a tool, not a question
+## Censoring as part of the estimator
 Censoring a patient at discontinuation is an estimation move, not an estimand. Paired with a model for why people discontinue, it serves the hypothetical strategy, because that model is what describes the world in which nobody discontinues. Left unmodeled, with each patient's observation window closed at discontinuation, it serves the while-on-treatment strategy, whose estimand is the rate of the outcome during time on treatment, such as deaths per person-year on the drug, rather than a risk by a fixed date. The two uses share the same line of code and differ in whether a discontinuation model enters the estimate, so the protocol has to say which one is intended.
 :::
 
 
-## One cohort, four answers
+## Four estimands in one cohort
 
 How much does the choice of strategy change the answer? In the cohort below the four strategies disagree by more than any choice of estimator would.
 
@@ -203,6 +203,231 @@ c(estimated = round(gcomp_tp, 4),
 The estimate and the truth agree to within sampling error. That agreement is what identification gives us here: treatment depends only on the three baseline covariates, so adjusting for those three covariates is enough.
 
 The hypothetical estimand is harder, because discontinuation is driven by a post-baseline variable that treatment itself affects. The tolerability marker in this simulation affects death only through discontinuation, so an outcome regression on the baseline covariates, fitted among the patients who stayed on their drug and averaged over everyone, would still give the right answer. In real data a marker like this usually affects death directly as well. Treatment then changes the marker, and the marker changes both later treatment and the outcome, which is the treatment-confounder feedback of @sec-longitudinal-confounding. Feedback of that kind needs the longitudinal estimators of @sec-illustrated-ltmle rather than a baseline adjustment. The principal-stratum estimand is harder again, because membership in the stratum is never observed in any dataset.
+
+
+## Estimands when treatment switching is informative {#sec-estimand-switching}
+
+The cohort above had one discontinuation decision and an endpoint read at a single time. Drug safety studies more often follow patients for the time to an adverse event, and a patient can switch away from the initial drug at any visit along the way. When switching is prompted by a measured marker that also predicts the event, switching is informative: patients who switch have a different risk from patients who stay. The strategy chosen for the switch then changes both the question and the set of patients whose follow-up answers it. This section extends the example to that setting, keeps the five strategies of @tbl-ice-strategies, and adds the Cox analysis that is commonly run for each one.
+
+In the simulated cohort, patients start drug A or drug B and are followed for 12 months. A laboratory marker $L_t$ is measured at the visit that opens each month $t$, and higher values mean more organ toxicity. The marker rises month by month while a patient takes either drug, faster on drug A, and the rise fades after the patient stops. At each visit from month 2 onward, a patient still on the initial drug may switch to a third therapy, with a probability that rises with the marker and is higher on drug A. The monthly probability of the adverse event rises with the marker, age and comorbidity, and drug A raises it further while the patient takes it. Prescribers give drug A less often to patients whose marker is high at the start. The marker therefore prompts the switch and also predicts the event, which is the informative switching described above.
+
+As in the first example, the code makes every random draw a patient needs once and reuses it, so the same patient can be followed on either drug and under any switching rule. The argument `switch_factor` multiplies each monthly switching probability. A value of 1 gives the switching of the cohort, and 0 gives a world in which no one switches.
+
+```{r}
+#| label: switch-simulate
+library(survival)
+
+# All the random draws a patient needs, made once. Following the same patient
+# under each drug and each switching rule reuses these draws, so the
+# counterfactual outcomes being compared belong to the same person.
+sw_patients <- function(n, K = 12) {
+  comorb <- rbinom(n, 1, 0.3)
+  list(
+    n = n, K = K,
+    base = data.frame(
+      age    = rnorm(n),                    # standardized age
+      comorb = comorb,                      # comorbidity present
+      L_1    = rnorm(n, 0.4 * comorb, 1)    # marker at the start of treatment
+    ),
+    u_drug   = runif(n),                            # drug choice
+    e_marker = matrix(rnorm(n * K, 0, 0.3), n, K),  # monthly marker noise
+    u_switch = matrix(runif(n * K), n, K),          # switching draws
+    v_event  = matrix(rlogis(n * K), n, K)          # event draws (logistic scale)
+  )
+}
+
+# Initial drug (1 = drug A, 0 = drug B): a high baseline marker steers
+# patients away from drug A.
+sw_draw_drug <- function(p) {
+  as.integer(p$u_drug < plogis(0.2 - 0.6 * p$base$L_1 + 0.2 * p$base$age))
+}
+
+# Follow patients for K months on initial drug a. switch_factor multiplies
+# every monthly switching probability.
+sw_follow <- function(p, a, switch_factor = 1) {
+  n <- p$n; K <- p$K; b <- p$base
+  a <- rep(a, length.out = n)
+  rise <- 0.03 + 0.12 * a        # monthly rise in the marker while on the drug
+  L <- matrix(NA_real_, n, K)
+  L[, 1] <- b$L_1
+  excess <- 0                    # drug-induced part of the marker
+  on_drug <- rep(1, n)
+  switch_month <- event_month <- rep(Inf, n)
+  for (t in 1:K) {
+    if (t > 1) {
+      # Marker measured at the visit that opens month t
+      excess <- 0.8 * excess + rise * on_drug
+      L[, t] <- b$L_1 + excess + p$e_marker[, t]
+      # A patient still on the initial drug may switch at this visit
+      i <- which(on_drug == 1)
+      p_switch <- switch_factor *
+        plogis(-5.0 + 0.6 * a[i] + 1.0 * L[i, t] + 0.2 * b$age[i])
+      new_switch <- i[p$u_switch[i, t] < p_switch]
+      switch_month[new_switch] <- t
+      on_drug[new_switch] <- 0
+    }
+    # Event during month t; drug A adds risk only while it is taken
+    lp_event <- -5.8 + 0.7 * L[, t] + 0.4 * b$age + 0.5 * b$comorb +
+      0.5 * a * on_drug
+    new_event <- event_month == Inf & p$v_event[, t] < lp_event
+    event_month[new_event] <- t
+  }
+  list(L = L, event_month = event_month, switch_month = switch_month)
+}
+```
+
+The switch does not end follow-up for the event, because the event is not fatal and patients who switch stay in care. Each strategy therefore defines its own 12-month risk under each drug:
+
+- Treatment policy: the risk of the event by month 12, whether or not the patient switched.
+- Hypothetical (sustained use): the risk by month 12 had every patient stayed on the initial drug.
+- While on treatment: the risk of an event by month 12 that occurs before any switch. The switch is a competing event, because once it happens no later event counts.
+- Composite: the risk of the event or a switch by month 12, whichever comes first.
+- Principal stratum: the risk by month 12 among patients who would stay on their initial drug for all 12 months whichever drug they started.
+
+The true values come from 200,000 simulated patients, each followed on drug A and on drug B. Because the simulation records how each patient would switch under both drugs, membership in the principal stratum is known for every patient, which is never the case in real data. Every patient who would stay on drug A would also stay on drug B, since drug A raises both the marker and the switching probability. The chunk below computes the truths at five switching intensities, which the figure further down uses. The table uses the cohort's own intensity, and the sustained-use risk is the treatment-policy risk when no one switches.
+
+```{r}
+#| label: switch-truths
+set.seed(20261208)
+sw_big <- sw_patients(200000)
+
+# True 12-month risks under each strategy, for drug A and drug B
+sw_truth <- function(p, switch_factor) {
+  f1 <- sw_follow(p, 1, switch_factor)
+  f0 <- sw_follow(p, 0, switch_factor)
+  stays <- f1$switch_month == Inf & f0$switch_month == Inf  # principal stratum
+  risks <- function(f) c(
+    treatment_policy   = mean(f$event_month <= 12),
+    while_on_treatment = mean(f$event_month < f$switch_month &
+                                f$event_month <= 12),
+    composite          = mean(pmin(f$event_month, f$switch_month) <= 12),
+    principal_stratum  = mean(f$event_month[stays] <= 12))
+  data.frame(switch_factor = switch_factor,
+             switched_A = mean(f1$switch_month <= 12),
+             switched_B = mean(f0$switch_month <= 12),
+             stratum = mean(stays),
+             strategy = names(risks(f1)), risk_A = risks(f1), risk_B = risks(f0),
+             row.names = NULL)
+}
+sw_truths <- do.call(rbind, lapply(c(0, 0.5, 1, 2, 3), sw_truth, p = sw_big))
+sw_truths$RD <- sw_truths$risk_A - sw_truths$risk_B
+sw_truths$RR <- sw_truths$risk_A / sw_truths$risk_B
+
+sw_true <- rbind(
+  transform(subset(sw_truths, switch_factor == 0 &
+                     strategy == "treatment_policy"),
+            strategy = "sustained_use"),
+  subset(sw_truths, switch_factor == 1))
+rownames(sw_true) <- sw_true$strategy
+```
+
+The Cox analyses run on a separate analysis draw of 5,000 patients, and each model adjusts for age, comorbidity and the baseline marker. The intention-to-treat (ITT) Cox analysis ignores switching. The analysis censored at switching ends each patient's follow-up at the switch, and it is the usual choice for both the hypothetical and the while-on-treatment strategies. The composite-event Cox analysis counts a switch as an event. The last analysis keeps only the observed persisters, the patients who did not switch during the 12 months, and is the usual stand-in for the principal stratum.
+
+```{r}
+#| label: switch-cox
+set.seed(20261209)
+sw_p <- sw_patients(5000)
+sw_A <- sw_draw_drug(sw_p)
+sw_obs <- sw_follow(sw_p, sw_A)
+
+# A switch at the visit opening month s ends time on the drug at month s - 1
+sw_cox <- with(sw_obs, data.frame(
+  sw_p$base, A = sw_A,
+  t_itt  = pmin(event_month, 12),
+  d_itt  = as.integer(event_month <= 12),
+  t_on   = pmin(event_month, switch_month - 1, 12),
+  d_on   = as.integer(event_month < switch_month & event_month <= 12),
+  t_comp = pmin(event_month, switch_month - 1, 12),
+  d_comp = as.integer(pmin(event_month, switch_month) <= 12),
+  persister = switch_month > 12))
+
+cox_hr <- function(time, status, data) {
+  f <- as.formula(paste0("Surv(", time, ", ", status, ") ~ A + age + comorb + L_1"))
+  fit <- coxph(f, data = data)
+  exp(c(HR = unname(coef(fit)["A"]), confint(fit)["A", ]))
+}
+sw_hr <- rbind(
+  itt        = cox_hr("t_itt", "d_itt", sw_cox),
+  censored   = cox_hr("t_on", "d_on", sw_cox),
+  composite  = cox_hr("t_comp", "d_comp", sw_cox),
+  persisters = cox_hr("t_itt", "d_itt", subset(sw_cox, persister)))
+```
+
+@tbl-switching-truth puts the true risks of each strategy next to the hazard ratio from the Cox analysis paired with it. Its purpose is to show how far apart the five questions are in one cohort, and how the summary measure a Cox analysis reports differs from the risk contrast each strategy targets.
+
+```{r}
+#| label: tbl-switching-truth
+#| tbl-cap: "True 12-month risks of the adverse event under five strategies for treatment switching, with the Cox analysis commonly paired with each strategy. Risks, risk differences (drug A minus drug B, in percentage points) and risk ratios are true values computed from 200,000 simulated patients followed under both drugs. Hazard ratios (drug A versus drug B, adjusted for age, comorbidity and the baseline marker) and their 95% confidence intervals come from one analysis draw of 5,000 patients. The Cox analysis censored at switching is paired with two strategies, so its hazard ratio appears twice."
+sw_pct <- function(x, d = 1) sprintf(paste0("%.", d, "f%%"), 100 * x)
+sw_pp  <- function(x) sprintf("%.1f", 100 * x)
+sw_f2  <- function(x) sprintf("%.2f", x)
+sw_hr_text <- function(h) sprintf("%.2f (%.2f, %.2f)", h[1], h[2], h[3])
+
+sw_rows <- c("treatment_policy", "sustained_use", "while_on_treatment",
+             "composite", "principal_stratum")
+sw_cox_rows <- c("itt", "censored", "censored", "composite", "persisters")
+knitr::kable(data.frame(
+  Strategy = c("Treatment policy", "Hypothetical (sustained use)",
+               "While on treatment", "Composite", "Principal stratum"),
+  `Risk, drug A` = sw_pct(sw_true[sw_rows, "risk_A"]),
+  `Risk, drug B` = sw_pct(sw_true[sw_rows, "risk_B"]),
+  `Risk difference` = sw_pp(sw_true[sw_rows, "RD"]),
+  `Risk ratio` = sw_f2(sw_true[sw_rows, "RR"]),
+  `Usual Cox analysis` = c("ITT", "Censored at switching",
+                           "Censored at switching", "Composite event",
+                           "Observed persisters"),
+  `Hazard ratio (95% CI)` = apply(sw_hr[sw_cox_rows, ], 1, sw_hr_text),
+  check.names = FALSE), align = "lrrrrlr", row.names = FALSE)
+```
+
+The true values show how far the strategies separate when `r sw_pct(sw_true["treatment_policy", "switched_A"], 0)` of patients would switch off drug A within a year and `r sw_pct(sw_true["treatment_policy", "switched_B"], 0)` off drug B. Sustained use gives a risk difference of `r sw_pp(sw_true["sustained_use", "RD"])` percentage points, the largest of the strategies that count only the adverse event, because a switch removes the added risk of drug A and lets the marker fall, and switching is more common on drug A. The treatment-policy difference, `r sw_pp(sw_true["treatment_policy", "RD"])` points, keeps those switches as part of what starting drug A means. The while-on-treatment difference, `r sw_pp(sw_true["while_on_treatment", "RD"])` points, is smaller again, because an event after a switch does not count and drug A patients switch more often. The composite difference, `r sw_pp(sw_true["composite", "RD"])` points, is several times larger than the others, because most composite events are switches and drug A causes more of them. The principal stratum holds `r sw_pct(sw_true["principal_stratum", "stratum"], 0)` of the cohort. Because a high marker prompts switching, its members tend to have lower markers, so their risks are lower on both drugs, and its risk difference of `r sw_pp(sw_true["principal_stratum", "RD"])` points describes a different population from the full cohort.
+
+The hazard ratios summarize something else. A hazard ratio compares event rates among patients still free of the event at each time, conditional on the adjustment covariates, and it depends on the length of follow-up when hazards are not proportional [@hernan2010hazards; @martinussen2018hazardratios]. The pairings in the table make the difference concrete. The analysis censored at switching returns one hazard ratio, `r sw_f2(sw_hr["censored", 1])`, for two strategies whose true risk ratios are `r sw_f2(sw_true["sustained_use", "RR"])` (sustained use) and `r sw_f2(sw_true["while_on_treatment", "RR"])` (while on treatment), so it cannot estimate both. Without weights for the switching process, it estimates a cause-specific hazard ratio among patients still on their initial drug. The marker prompts the switch and predicts the event, so the patients who remain under observation have a lower risk than those who switched, and an estimate of the sustained-use risk has to model the marker history. The composite hazard ratio, `r sw_f2(sw_hr["composite", 1])`, compares the hazards of the first of two events that the drugs affect differently. The analysis among observed persisters compares groups selected on what happened after treatment began. On drug B, the persisters include patients who would have switched had they started drug A, so the two groups are different sets of people, the same defect as the survivor contrast in the next section. These hazard ratios come from a single draw of 5,000 patients and illustrate what each analysis reports. Judging how far each one falls from its strategy's risk ratio on average would take many repeated draws.
+
+How much the choice of strategy matters depends on how often patients switch. @fig-switching-drift recomputes the true risk differences in the same 200,000 patients after every monthly switching probability is multiplied by 0, 0.5, 1, 2 or 3. Its purpose is to show whether the strategies agree when switching is rare and how they separate as switching becomes common.
+
+```{r}
+#| label: fig-switching-drift
+#| fig-cap: "True 12-month risk difference, drug A minus drug B, under each strategy as switching becomes more common. Each point recomputes the true values in the same 200,000 simulated patients after every monthly switching probability was multiplied by 0, 0.5, 1, 2 or 3. The horizontal axis is the resulting share of patients who would switch off drug A within 12 months, and the dotted line marks the switching of the cohort in the table above. The composite strategy, whose endpoint counts switches, is in the right panel, which has its own vertical scale."
+#| code-fold: true
+sw_labels <- c(sustained_use = "Hypothetical (sustained use)",
+               principal_stratum = "Principal stratum",
+               treatment_policy = "Treatment policy",
+               while_on_treatment = "While on treatment",
+               composite = "Composite")
+sw_drift <- rbind(
+  transform(subset(sw_truths, strategy == "treatment_policy"),
+            strategy = "sustained_use",
+            RD = sw_true["sustained_use", "RD"]),
+  sw_truths)
+# The composite gets its own panel, because its scale is several times larger
+sw_drift$panel <- factor(ifelse(sw_drift$strategy == "composite",
+                                "Adverse event or switch",
+                                "Adverse event only"),
+                         levels = c("Adverse event only", "Adverse event or switch"))
+sw_drift$strategy <- factor(sw_labels[sw_drift$strategy], levels = sw_labels)
+
+ggplot(sw_drift, aes(100 * switched_A, 100 * RD,
+                     colour = strategy, shape = strategy)) +
+  geom_vline(xintercept = 100 * sw_true["treatment_policy", "switched_A"],
+             linetype = "dotted", colour = "grey50") +
+  geom_line(linewidth = 0.7) +
+  geom_point(size = 2.4) +
+  facet_wrap(~ panel, scales = "free_y") +
+  scale_colour_manual(values = c("#257de0", "#f47230", "#00b894",
+                                 "#f2a600", "#ee7fac")) +
+  scale_shape_manual(values = c(16, 17, 15, 18, 4)) +
+  labs(x = "Patients who would switch off drug A within 12 months (%)",
+       y = "Risk difference (percentage points)",
+       colour = NULL, shape = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom") +
+  guides(colour = guide_legend(nrow = 2))
+```
+
+With no switching, all five strategies have the same risk difference, `r sw_pp(sw_true["sustained_use", "RD"])` percentage points, because they ask the same question when no one switches. As switching rises, to `r sw_pct(max(sw_truths$switched_A), 0)` of drug A patients at three times the cohort's rate, the treatment-policy and while-on-treatment differences fall, the composite difference grows, and the principal stratum shrinks to `r sw_pct(min(sw_truths$stratum), 0)` of the cohort. The sustained-use difference stays where it is, because it describes a world without switching. When few patients switch, the strategies give similar answers. When many switch, a result cannot be interpreted until the protocol names the strategy.
+
+Each strategy also needs its own estimator. @sec-switching-lmtp fits sequentially doubly robust estimators from the `lmtp` package to this simulation for sustained use, while on treatment and the composite, together with a stochastic intervention that halves the switching probability, and estimates the principal-stratum effect with principal-score weighting.
 
 
 ## When the intercurrent event is death
