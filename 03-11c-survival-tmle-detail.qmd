@@ -1,0 +1,323 @@
+---
+format: html
+---
+
+# TMLE for Survival and Competing Risks: Derivation and Prototype {#sec-survival-tmle-detail}
+
+This appendix extends @sec-tte-competing, and in particular @sec-cr-tmle, on targeted maximum likelihood estimation (TMLE) for survival and competing-risk outcomes. For the cause-specific hazard TMLE in discrete time, we write out the target parameter, the efficient influence function, the targeting update, and the variance estimate, and we prototype the algorithm in R. We then fit the continuous-time TMLE implemented in `concrete` and set it beside a discrete-time `survtmle` fit of the same cohort.
+
+
+## Method comparison table
+
+In @tbl-cr-methods, KM is Kaplan-Meier, HR is the hazard ratio, CIF is the cumulative incidence function, AJ is Aalen-Johansen, IPCW is inverse probability of censoring weighting, and CDE is the controlled direct effect.
+
+| Approach | Estimand | Main assumptions | Typical bias source | Software | Code skeleton | Verdict |
+|---|---|---|---|---|---|---|
+| Naive censoring + $1-\hat S_{\text{KM}}$ | Unintended hypothetical risk | Competing event acts like non-informative censoring (rarely credible) | Overestimates observed-world risk | Any survival package | `survfit(Surv(time, event==1) ~ A)` | **Do not use** for observed-world risk |
+| Cause-specific Cox | Instantaneous rate of cause 1 among event-free | Independent censoring; correct hazard model; for causal use, conditional exchangeability and positivity | HR misread as risk effect; selection through survivors | R `survival`; Py `scikit-survival`; Jl `LSurvival.jl` | `coxph(Surv(time, event==1) ~ A + W)` | Best for etiologic questions; pair with CIF |
+| Nonparametric / standardized CIF (AJ) | Actual probability of event by $t$ | Independent right censoring; correct nuisance models for adjusted versions | Confounded if unadjusted; misspecification if adjusted | R `cmprsk`, `riskRegression`, `adjustedCurves`; Py `scikit-survival`, `lifelines`; Jl `LSurvival.jl` | `cuminc(time, event, group=A)` | Default descriptive target |
+| Subdistribution (Fine-Gray) | Effect on subdistribution hazard ↔ CIF | Independent censoring (or covariate-adjusted weights); proportional subdistribution hazards | Coefficients hard to interpret causally; they mix effects on both causes | R `cmprsk::crr`, `riskRegression::FGR`; SAS `PHREG`; Stata `stcrreg` | `crr(time, event, X, failcode=1)` | Useful for prognosis; not for etiologic causal interpretation |
+| IPCW after censoring competing event | Hypothetical CDE on CIF | Well-defined hypothetical; exchangeability for induced censoring; positivity | Extreme weights; fragile late in follow-up | Weighted pooled-logistic pipelines in R | `glm(N1 ~ A + W + t, weights=1/(gAhat*GChat), family=binomial)` | Use only when the hypothetical estimand is justified |
+| TMLE for CIF | Adjusted absolute risk (total or hypothetical) | Causal assumptions for the chosen target; positivity; nuisance robustness | Weak positivity; unstable IPCW component | R `survtmle`, `concrete`; Py `PyTMLE` or custom; Jl `TMLE.jl` + custom | `survtmle(..., method="hazard", returnIC=TRUE)` | **Best advanced choice** for adjusted absolute-risk estimation. `survtmle` and `concrete` install from GitHub (@sec-cr-tmle) |
+
+: Method comparison for competing-risks analysis {#tbl-cr-methods}
+
+When proportional subdistribution hazards look dubious, direct CIF or absolute-risk regression (e.g., `timereg`) is preferable to forcing a Fine-Gray model.
+
+
+## Discrete-time TMLE for competing risks {#sec-cr-tmle-detail}
+
+### Target parameter and identification
+
+In a discrete-time representation over intervals $k = 1, \dots, \tau$, define the cause-specific hazards
+
+$$
+h_j(k, a, w) = P(N_{jk} = 1 \mid Y_k = 1, A = a, W = w), \quad j \in \{1, 2\},
+$$
+
+where $Y_k$ indicates being uncensored and event-free at the start of interval $k$, and $N_{jk}$ indicates cause-$j$ occurrence in interval $k$. The treatment-specific cumulative incidence for cause 1 at horizon $\tau$ is
+
+$$
+\psi_a(\tau) = E_W\!\left[ \sum_{k=1}^{\tau} h_1(k, a, W) \prod_{u=1}^{k-1} \{1 - h_1(u, a, W) - h_2(u, a, W)\} \right].
+$$
+
+Read this in pieces. The product is the probability of being event-free through interval $k-1$ under treatment $a$. The factor $h_1(k, a, W)$ is the conditional hazard of the event of interest in interval $k$. Their product, summed over $k$, is the probability of *first* experiencing the event of interest by $\tau$. The outer expectation standardizes over the baseline covariate distribution.
+
+Identification of $\psi_a(\tau)$ as a causal target requires the usual point-treatment assumptions: consistency, conditional exchangeability of $A$ given $W$, positivity, and independent censoring conditional on the measured history.
+
+### Influence functions and targeted updates
+
+Fix a treatment $a$ and a horizon $\tau$. Write $S(k \mid a, W) = \prod_{u=1}^{k} \{1 - h_1(u, a, W) - h_2(u, a, W)\}$ for the all-cause event-free survival through interval $k$ under treatment $a$, with $S(0 \mid a, W) = 1$. Write $F_1(k \mid a, W) = \sum_{m=1}^{k} h_1(m, a, W)\, S(m-1 \mid a, W)$ for the conditional cumulative incidence of the event of interest by interval $k$, so that $\psi_a(\tau) = E_W\{F_1(\tau \mid a, W)\}$. The efficient influence function (EIF) for the cumulative incidence function (CIF) target is
+
+$$
+D^*_{a,\tau}(O) = \sum_{k=1}^{\tau} \sum_{j=1}^{2} H_{j,a,\tau,k}(O) \{N_{jk} - h_j(k, a, W)\} + F_1(\tau \mid a, W) - \psi_a(\tau),
+$$
+
+with
+
+$$
+H_{j,a,\tau,k}(O) = \frac{Y_k\, I(A = a)}{g_A(a \mid W)\, G_C(k-1 \mid a, W)} \left[ I(j = 1) - \frac{F_1(\tau \mid a, W) - F_1(k \mid a, W)}{S(k \mid a, W)} \right].
+$$
+
+The double sum is a weighted residual for each cause-specific hazard in each interval. The competing-event hazard $h_2$ has its own residual because $\psi_a(\tau)$ depends on $h_2$ through the survival product. The last two terms recenter the observation around the marginal target. The **clever covariate** $H_{j,a,\tau,k}(O)$ contains:
+
+- the at-risk indicator $Y_k$ and the treatment indicator $I(A = a)$, so only patients who received $a$ and are still at risk in interval $k$ contribute,
+- the inverse probability of treatment $g_A(a \mid W)^{-1}$, where $g_A(a \mid W) = P(A = a \mid W)$ is the propensity score,
+- the inverse probability of remaining uncensored through interval $k-1$, $G_C(k-1 \mid a, W)^{-1}$,
+- a factor that propagates an event of type $j$ in interval $k$ forward to horizon $\tau$. The ratio $\{F_1(\tau \mid a, W) - F_1(k \mid a, W)\}/S(k \mid a, W)$ is the probability of the event of interest in intervals $k+1$ to $\tau$ for a patient still event-free at the end of interval $k$. Compared with staying event-free through interval $k$, an event of interest in interval $k$ raises the patient's risk at horizon $\tau$ from this probability to 1, and a competing event lowers it to 0. The factor is that change.
+
+The targeting step updates the initial nuisance estimates along a least-favorable submodel through a logistic fluctuation of both cause-specific hazards:
+
+$$
+\text{logit}\{h_j^*(k, a, W)\} = \text{logit}\{\hat h_j(k, a, W)\} + \varepsilon_j \, H_{j, a, \tau, k}(O), \qquad j \in \{1, 2\},
+$$
+
+where $\varepsilon_1$ and $\varepsilon_2$ are chosen so that the empirical mean of the estimated influence function is driven close to zero. Each $\varepsilon_j$ is fit on the person-period rows with $Y_k = 1$ and $A = a$, and the update is then applied to every patient's hazards under treatment $a$, with $Y_k\, I(A = a)$ set to 1. The clever covariates depend on the hazards, so they are recomputed from the updated hazards and the update is repeated until that mean is negligible. TMLE thus starts from an initial estimate of the hazards or conditional means, then targets it to the exact parameter of interest instead of accepting the initial nuisance fit as final.
+
+In competing-risks settings, inverse probability of censoring weighting (IPCW) enters TMLE through the clever covariate, so TMLE can be read as a doubly robust refinement of pure IPCW: it uses censoring weights *and* borrows strength from direct modeling of the event process.
+
+### Pseudo-code
+
+```text
+Input:
+  O_i = (W_i, A_i, T_i, Delta_i),  i = 1,...,n
+  event_of_interest = 1; competing_event = 2; horizon = tau
+
+Step 1. Expand to person-period data for k = 1,...,tau
+        Build Y_ik, N1_ik, N2_ik, C_ik
+
+Step 2. Fit treatment model gA_hat(A | W)
+        Fit censoring model GC_hat(k | A, W)
+        Fit cause-specific hazard models h1_hat(k | A, W), h2_hat(k | A, W)
+
+Step 3. Initial plug-in CIF:
+        psi_a_init(tau) = average over W of
+          sum_k h1_hat(k,a,W) * prod_{u<k}[1 - h1_hat(u,a,W) - h2_hat(u,a,W)]
+
+Step 4. Construct clever covariates H1_{a,tau,k}, H2_{a,tau,k}, with A set to a:
+          inverse treatment probability, inverse censoring survival,
+          times [I(j = 1) - (F1(tau|a,W) - F1(k|a,W)) / S(k|a,W)] for cause j
+
+Step 5. Targeting update of both cause-specific hazards:
+          logit(h1_star) = logit(h1_hat) + epsilon1 * H1
+          logit(h2_star) = logit(h2_hat) + epsilon2 * H2
+        Recompute H1, H2 from the updated hazards and repeat Steps 4 and 5
+        until the mean of the estimated influence function is near zero
+
+Step 6. Recompute targeted CIF psi_a_star(tau)
+        Compute estimated influence function D_i_star
+
+Step 7. Report contrasts: risk difference, risk ratio
+Step 8. Variance: Var_hat(psi) = (1/n^2) * sum_i (D_i_star)^2
+        Build Wald or simultaneous confidence intervals/bands
+```
+
+### A manual hazard-based prototype in R
+
+This template makes the moving parts visible. It is teaching code, not production code.
+
+The prototype below is a sketch that assumes helper functions with these roles, which you would write for your own data:
+
+- `censoring_survival(df, col)` returns, for each person-period row, $G_C(k-1 \mid a, W)$: the product of one minus the censoring hazard in column `col` over that patient's earlier intervals (1 in the first interval).
+- `future_risk(df, h1, h2, tau)` returns, for each row, $\{F_1(\tau \mid a, W) - F_1(k \mid a, W)\}/S(k \mid a, W)$, computed from that patient's hazards under treatment $a$ in columns `h1` and `h2` for intervals 1 to $\tau$.
+- `standardized_cif(df, h1, h2, tau)` returns the plug-in estimate of $\psi_a(\tau)$: the mean over patients of $F_1(\tau \mid a, W)$ computed from columns `h1` and `h2`.
+- `eif_cif(df, h1, h2, tau, a)` returns one value of $D^*_{a,\tau}(O)$ per patient, from the hazards in columns `h1` and `h2`, the weights in columns `gA_hat` and `G_hat`, and the observed `A`, `Y`, `N1`, and `N2`.
+
+```r
+# Person-period data: one row per id and interval t = 1, ..., tau, with
+# columns id, t, A, W1, W2, Y, N1, N2, C.
+# Y = at risk at start of interval (0 after follow-up ends); N1 = event of
+# interest; N2 = competing; C = censored (N1, N2, C are 0 when Y = 0)
+
+tau <- 365
+a   <- 1
+base_df <- unique(long_df[c("id", "A", "W1", "W2")])
+
+# 1. Initial nuisance models -------------------------------------------------
+gA_fit <- glm(A ~ W1 + W2, family = binomial(), data = base_df)
+gC_fit <- glm(C  ~ A + W1 + W2 + factor(t), family = binomial(),
+              data = subset(long_df, Y == 1))
+h1_fit <- glm(N1 ~ A + W1 + W2 + factor(t), family = binomial(),
+              data = subset(long_df, Y == 1))
+h2_fit <- glm(N2 ~ A + W1 + W2 + factor(t), family = binomial(),
+              data = subset(long_df, Y == 1))
+
+# Predict with A set to a, not the observed A
+long_a <- transform(long_df, A = a)
+pA     <- predict(gA_fit, newdata = long_a, type = "response")  # P(A = 1 | W)
+long_df$gA_hat <- if (a == 1) pA else 1 - pA                    # g_A(a | W)
+long_df$gC_hat <- predict(gC_fit, newdata = long_a, type = "response")
+long_df$h1_hat <- predict(h1_fit, newdata = long_a, type = "response")
+long_df$h2_hat <- predict(h2_fit, newdata = long_a, type = "response")
+
+# 2. Censoring survival G_C(t - 1 | a, W) -----------------------------------
+long_df$G_hat <- censoring_survival(long_df, "gC_hat")
+w <- 1 / (pmax(long_df$gA_hat, 1e-6) * pmax(long_df$G_hat, 1e-6))
+
+# 3-4. Clever covariates and targeted update of both hazards ----------------
+clip     <- function(p) pmin(pmax(p, 1e-6), 1 - 1e-6)
+fit_rows <- long_df$Y == 1 & long_df$A == a   # rows with Y_k I(A = a) = 1
+long_df$h1_star <- long_df$h1_hat
+long_df$h2_star <- long_df$h2_hat
+
+for (iter in 1:50) {
+  r <- future_risk(long_df, "h1_star", "h2_star", tau = tau)
+  long_df$H1 <- w * (1 - r)   # clever covariate for the cause-1 hazard
+  long_df$H2 <- w * (0 - r)   # clever covariate for the cause-2 hazard
+
+  fit1 <- glm(N1 ~ -1 + H1, family = binomial(), data = long_df[fit_rows, ],
+              offset = qlogis(clip(h1_star)))
+  fit2 <- glm(N2 ~ -1 + H2, family = binomial(), data = long_df[fit_rows, ],
+              offset = qlogis(clip(h2_star)))
+  eps  <- c(coef(fit1)[["H1"]], coef(fit2)[["H2"]])
+
+  # Update every patient's hazards under A = a, then recompute H1 and H2
+  long_df$h1_star <- plogis(qlogis(clip(long_df$h1_star)) + eps[1] * long_df$H1)
+  long_df$h2_star <- plogis(qlogis(clip(long_df$h2_star)) + eps[2] * long_df$H2)
+  if (max(abs(eps)) < 1e-6) break
+}
+
+# 5. Targeted CIF and EIF-based inference -----------------------------------
+psi_hat <- standardized_cif(long_df, h1 = "h1_star", h2 = "h2_star",
+                            tau = tau)
+eif_i   <- eif_cif(long_df, h1 = "h1_star", h2 = "h2_star",
+                   tau = tau, a = a)
+se_hat  <- sd(eif_i) / sqrt(length(unique(long_df$id)))
+ci_hat  <- psi_hat + c(-1, 1) * 1.96 * se_hat
+```
+
+### Variance estimation and inference
+
+For a scalar target, the variance estimate is the mean of the squared estimated influence function, divided by the sample size:
+
+$$
+\widehat{\mathrm{Var}}(\hat\psi) = \frac{1}{n^2} \sum_{i=1}^n (\hat D_i^*)^2.
+$$
+
+For vectors of risks at multiple times, use the empirical covariance matrix of the influence-function vectors. Risk differences and risk ratios follow either from algebra on the influence functions or from the delta method.
+
+Three finite-sample cautions:
+
+1. Report any weight or propensity truncation explicitly. If positivity is weak, Wald intervals based on the influence function can be optimistic.
+2. With data-adaptive nuisance fits, use cross-validation or cross-fitting. If you bootstrap, rerun the *entire* nuisance and targeting pipeline inside each bootstrap resample.
+3. For full-curve inference, use one-step continuous-time TMLE (e.g., `concrete`) to get simultaneous bands rather than stitching together unrelated pointwise intervals.
+
+::: {.callout-warning}
+## Checking TMLE output
+
+A tidy `survtmle` table with a tight confidence interval can hide a positivity catastrophe. Before reporting a TMLE estimate:
+
+- Inspect the distribution of treatment and censoring weights (and any truncation).
+- Plot the empirical mean of the estimated influence function across iterations: it should sit close to zero.
+- Compare the targeted CIF to the unadjusted Aalen-Johansen curve. Large differences should be explainable by confounding, not by a fragile nuisance fit.
+- Re-run with stricter weight truncation. If results move materially, report that as a finding.
+:::
+
+
+## Continuous-time TMLE with `concrete` {#sec-cr-concrete-detail}
+
+Discrete-time survival TMLE implementations (e.g., `survtmle`) work on a grid of time intervals, so the analyst has to group continuous event times into bins first. Binning discards information and makes the results depend on the bin width. A continuous-time TMLE, implemented in the `concrete` R package [@chen2023concrete; @rytgaard2023estimation; @rytgaard2022tmle], avoids both problems. It represents the observed data through counting processes and intensities, estimates conditional cause-specific hazards with Cox regression or penalized Cox (coxnet) within Super Learner, and applies a targeting step that solves the efficient influence curve equation in continuous time.
+
+In the SUSTAIN-6 application, continuous-time TMLE gave 7 to 29% efficiency gains over unadjusted Kaplan-Meier and Aalen-Johansen estimators, whereas discrete-time TMLE with non-optimized bin widths sometimes did worse than the unadjusted estimators [@chen2023concrete].
+
+### Example cohort
+
+The fits below use the book's simulated HIV cohort (@sec-running-case-study), collapsed to one row per patient. The treatment is highly active antiretroviral therapy (HAART) started at seroconversion, compared with not starting it then, with any later start left as it happened in the cohort, so both groups are fixed at time zero. The outcome is death within five years (day 1825), and dropout is treated as censoring, in line with @tbl-cr-vocab. The censoring models below condition on treatment and the baseline covariates only, while dropout in the cohort also depends on the CD4 count at later visits, so the estimates may carry some bias from informative censoring.
+
+`haart_long` stores the cohort with one row per patient and visit. The code below collapses it to one row per patient, takes treatment from the first visit, and records how each patient's follow-up ended: death, loss to follow-up, or survival to five years. Time is counted in six-month intervals, and a patient lost to follow-up is censored at the last visit attended, so patients lost in the first six months have no follow-up time and are left out.
+
+```{r}
+#| label: haart-survival-cohort
+#| code-fold: show
+#| message: false
+#| warning: false
+#| file: _data/haart-survival-cohort.R
+```
+
+The printed table gives, for each treatment group, how many patients died, were lost to follow-up, or were alive at five years. Only `r sum(haart_surv$A)` patients started HAART at seroconversion, and `r sum(haart_surv$A == 1 & haart_surv$died == 1)` of them died, which limits how precisely the risk under HAART can be estimated and how much overlap an adjustment can rely on.
+
+### Discrete-time fit with `survtmle`
+
+We first fit the discrete-time `survtmle` to this cohort, so that the `concrete` estimates have a comparison. `survtmle` counts time in intervals, and the cohort records follow-up at six-month visits, so we count time in six-month intervals: day 1825 is the end of interval 10. The estimate stays consistent if either the hazard models for the outcome or the treatment and censoring models are correctly specified.
+
+```{r}
+#| label: tmle-surv
+#| code-fold: show
+#| message: false
+#| warning: false
+#| file: _data/haart-survival-tmle.R
+```
+
+The two printed risks are the TMLE estimates of the probability of death by day 1825 under each treatment level, standardized over the covariate distribution, with their difference and ratio below them. They adjust for age, sex, and CD4 at seroconversion, and they treat dropout as censoring. The last death among the patients who started HAART at seroconversion falls in interval `r max(haart_surv$interval[haart_surv$A == 1 & haart_surv$died == 1])`, so after it the hazard model for the risk under HAART has no deaths to fit.
+
+### Continuous-time fit with `concrete`
+
+The chunk below fits `concrete` to `haart_surv`, the one-row-per-patient cohort built above, with time in days.
+
+```{r}
+#| label: concrete-tmle
+#| code-fold: show
+#| message: false
+#| warning: false
+
+library(concrete)
+set.seed(2027)   # cross-validated Super Learner nuisance fits; seed for reproducibility
+
+# Format data for concrete, with time in days. Treat dropout as censoring
+# (death = 1, everything else = 0), matching the survtmle analysis above.
+concrete_data <- data.frame(
+  T = haart_surv$days,       # end of the last interval of follow-up, in days
+  Delta = haart_surv$died,   # 1 = death; 0 = censored (lost to follow-up or alive at five years)
+  A = haart_surv$A,
+  age = haart_surv$age,
+  sex = haart_surv$sex,
+  cd4_sqrt_bl = haart_surv$cd4_sqrt_bl
+)
+
+# makeITT() creates the intent-to-treat intervention for a binary treatment
+intervention <- makeITT()
+
+# Format arguments and fit nuisance parameters via Super Learner
+concrete_est <- formatArguments(
+  DataTable = concrete_data,
+  EventTime = "T",
+  EventType = "Delta",
+  Treatment = "A",
+  Covariates = c("age", "sex", "cd4_sqrt_bl"),
+  TargetTime = 1825,
+  TargetEvent = 1,         # death (primary event of interest)
+  Intervention = intervention,
+  MaxUpdateIter = 250,
+  CVArg = list(V = 5),
+  Verbose = FALSE
+)
+
+# Run continuous-time TMLE
+concrete_est <- doConcrete(concrete_est)
+
+# Extract results: risk estimates, differences, and CIs
+concrete_results <- getOutput(concrete_est)
+print(concrete_results)
+
+# Targeted (tmle) row for one intervention, for the text below
+concrete_tmle <- function(arm) {
+  concrete_results[concrete_results$Estimator == "tmle" & concrete_results$Intervention == arm, ]
+}
+```
+
+The `concrete` output gives the targeted risk of death by day 1825 under each treatment level (rows `tmle`), with influence-curve-based confidence intervals and simultaneous confidence intervals (`SimCI`), next to the initial g-computation estimate before targeting (rows `gcomp`). It targets the same estimand as the `survtmle` fit above, the risk of death by day 1825 with dropout treated as censoring. The cohort records only the six-month interval in which each death occurred, so here the continuous-time fit has no finer timing to use than the discrete-time one. Without HAART at seroconversion, `survtmle` gives `r sprintf("%.3f", risk_A0)` and `concrete` gives `r sprintf("%.3f", concrete_tmle("A=0")[["Pt Est"]])`. With HAART, they give `r sprintf("%.3f", risk_A1)` and `r sprintf("%.3f", concrete_tmle("A=1")[["Pt Est"]])`, and the wide interval around the `concrete` estimate (`r sprintf("%.3f", concrete_tmle("A=1")[["CI Low"]])` to `r sprintf("%.3f", concrete_tmle("A=1")[["CI Hi"]])`) reflects the few deaths among the patients who started HAART then.
+
+
+## Check your understanding
+
+::: {.callout-caution}
+## Questions
+
+1. **Continuous vs. discrete time**: An analysis discretizes daily event times into 6-month bins for a discrete-time TMLE. What are two potential consequences of this discretization?
+:::
+
+::: {.callout-tip collapse="true"}
+## Answers
+
+1. (a) Discretization changes the causal question from continuous to discrete time, and wide bins can bias point estimates by pooling heterogeneous event times, in a direction that depends on the data. (b) Bins with few events lead to unstable influence-curve-based variance estimates, which can give confidence intervals that are too wide or too narrow. Consider continuous-time TMLE with `concrete` to avoid these artifacts.
+:::

@@ -5,7 +5,7 @@ format: html
 
 # Optimal Treatment Regimes and Policy Learning {#sec-optimal-regimes}
 
-*Estimated reading time: 35 minutes*
+*Estimated reading time: 25 minutes*
 
 ```{r}
 #| include: false
@@ -31,7 +31,7 @@ Guidelines for when to start antiretroviral therapy moved over two decades from 
 - Recognize the three failure modes that matter most: positivity inside the subgroups a rule creates, instability for patients whose benefit is near zero, and optimism from valuing a rule on the data that selected it
 :::
 
-*Causal conclusions require the identification assumptions of @sec-roadmap. When flexible machine learning estimates the rule or its value, valid inference requires cross-fitting or a cross-validated variant of targeted maximum likelihood estimation (@sec-advanced-tmle).*
+*When flexible machine learning estimates the rule or its value, valid inference requires cross-fitting (@sec-cross-fitting) or a cross-validated variant of targeted maximum likelihood estimation (@sec-advanced-tmle).*
 
 
 ## Treatment rules
@@ -46,14 +46,14 @@ A good rule is not obvious even when the CATE is known, because three separate r
 Fix a candidate rule $d$. If every patient in the target population were treated according to $d$, the average outcome would be the **value** of the rule,
 
 $$
-V(d) = E\big[Y^{d(W)}\big],
+V(d) = E\big[Y(d(W))\big],
 $$
 
-the expected counterfactual outcome when each person receives the treatment $d$ assigns to someone with their covariates. For a beneficial outcome, the rule we want is the one with the largest value. For a harmful outcome such as death, we want the smallest. The **optimal rule** $d^{*}$ is the rule with the best value among those we are willing to consider, so being optimal is relative to two choices made before any estimation: the outcome whose value is compared, and the class of rules allowed. A rule that is optimal for mortality within a class of shallow trees need not be optimal for a different outcome, or within a wider class of rules.
+the expected counterfactual outcome when each person receives the treatment $d$ assigns to someone with their covariates. For a beneficial outcome, the rule we want is the one with the largest value. For a harmful outcome such as death, we want the smallest. The **optimal rule** $d^{*}$ is the rule with the best value among those we are willing to consider, so being optimal is relative to two choices made before any estimation: the outcome whose value is compared, and the class of rules allowed.
 
 Three objects are easy to run together here, and they are worth separating before any estimation starts. The rule $d$ is a function of the covariates: hand it a patient's $W$ and it returns a treatment. The value $V(d)$ is a causal estimand, a single number about the population, defined whether or not anyone has estimated it. The procedure that turns data into a rule, such as a causal forest followed by a threshold, is an estimator, and like any estimator it is noisy and can overfit.
 
-The connection to the CATE is direct. Write the CATE on the additive scale as $\tau(W) = E[Y^1 - Y^0 \mid W]$. If any rule based on the baseline covariates is allowed, the rule that maximizes value is the **treat-if-benefit** rule: treat the patients whose $\tau(W)$ points in the helpful direction, and withhold treatment from the rest. In practice $\tau(W)$ is estimated and not known, so the rule treats the patients whose estimated benefit is favorable, and that substitution is where the instability discussed below begins. In the HIV example, if starting HAART lowers a patient's predicted mortality the rule starts it, and if the predicted effect is nil or unfavorable, it does not. An optimal-rule analysis therefore reuses the CATE estimates from @sec-effect-modification and adds a decision and a value on top.
+The connection to the CATE is direct. Write the CATE on the additive scale as $\tau(W) = E[Y(1) - Y(0) \mid W]$. If any rule based on the baseline covariates is allowed, the rule that maximizes value is the **treat-if-benefit** rule: treat the patients whose $\tau(W)$ points in the helpful direction, and withhold treatment from the rest. In practice $\tau(W)$ is estimated and not known, so the rule treats the patients whose estimated benefit is favorable, and that substitution is where the instability discussed below begins. An optimal-rule analysis therefore reuses the CATE estimates from @sec-effect-modification and adds a decision and a value on top.
 
 
 ## Identification {#sec-otr-identification}
@@ -73,10 +73,12 @@ Thresholding an estimated CATE is the shorter path, because the estimate is alre
 
 The two routes answer different parts of the problem. Estimating the CATE shows where benefit concentrates. Policy learning turns that into a rule a clinic could deploy, and it protects against reading too much into a noisy prediction for one patient.
 
+When the decision is a sustained, time-updated policy instead of a one-time choice, the longitudinal modified-treatment-policy framework of @sec-applied-lmtp estimates the value of a policy you specify, but it does not search for the best one. Learning an optimal rule over several decision points uses backward induction, from the last decision to the first [@murphy2003optimal; @chakraborty2013dtr].
+
 
 ## Estimating the value
 
-A rule on its own says nothing about how much good following it would do. That is what its value reports. The value $V(d)$ is itself a causal estimand, estimated with the same doubly robust estimators used for the average treatment effect. For a binary treatment and a rule assigning $d(W) \in \{0,1\}$, the augmented estimator starts from the outcome model's prediction under the treatment the rule assigns. It then adds a correction built from the patients whose observed treatment happened to match the rule, weighted by the inverse of their propensity score for that treatment:
+A rule on its own says nothing about how much good following it would do. That is what its value reports. The value $V(d)$ is itself a causal estimand, estimated with the same doubly robust estimators used for the average treatment effect (@sec-doubly-robust-tmle). For a binary treatment and a rule assigning $d(W) \in \{0,1\}$, the augmented estimator starts from the outcome model's prediction under the treatment the rule assigns. It then adds a correction built from the patients whose observed treatment happened to match the rule, weighted by the inverse of their propensity score for that treatment:
 
 $$
 \hat V(d) = \frac{1}{n}\sum_{i=1}^{n}\left[\hat Q\big(d(W_i),W_i\big) + \frac{\mathbb{1}\{A_i = d(W_i)\}}{\hat g\big(d(W_i)\mid W_i\big)}\Big(Y_i - \hat Q\big(d(W_i),W_i\big)\Big)\right].
@@ -89,26 +91,24 @@ Inference for the value of an *optimal* rule is harder than inference for an ord
 
 ## Worked example: an individualized HAART-initiation rule
 
-The plan has three steps: estimate each patient's benefit, turn it into a rule, and value the rule against the blanket policies. One caveat about the data comes first. Treatment here means ever initiating HAART during follow-up, so this one-row-per-patient snapshot builds in immortal time bias that favors HAART, and patients who drop out are counted as survivors (@sec-design-time-zero). Treat the rules and values below as demonstrations of the methods, not as recommendations about when to start HAART.
+The plan has three steps: estimate each patient's benefit, turn it into a rule, and value the rule against the blanket policies. The data are the one-row-per-patient version of the simulated cohort (@sec-running-case-study), in which HAART is either started at seroconversion or never started, and the outcome is death within five years. In the simulation HAART lowers the risk of death at every value of age, sex, and CD4 at seroconversion, so treating everyone is the optimal rule, and every estimated rule below can be judged against it.
 
 ```{r}
 #| label: otr-setup
 #| warning: false
 #| message: false
-source("_data/load-haart-cohort.R")
+source("_data/simulate-haart-cohort.R")
 library(grf)
 library(policytree)
 set.seed(2026)
 
 hb <- haart_baseline
 W  <- as.matrix(hb[, c("age", "sex", "cd4_sqrt_baseline")])
-A  <- hb$ever_haart
+A  <- hb$haart
 Y  <- hb$died
 
 c(patients = nrow(hb), deaths = sum(Y), treated = sum(A))
 ```
-
-Those counts fix the scale of the problem: how many patients a rule can be learned from, how many deaths occurred, and how many patients ever started HAART.
 
 The first step asks who is predicted to benefit. A causal forest estimates each patient's effect of HAART on death, and thresholding those estimates at zero gives the treat-if-benefit rule.
 
@@ -126,30 +126,30 @@ c(`share the rule treats` = round(mean(rule), 3),
 
 ```{r}
 #| label: fig-otr-cate
-#| fig-cap: "Estimated conditional average treatment effects of HAART on death during follow-up, one per patient, from the causal forest's out-of-bag predictions. Negative values mean HAART is predicted to lower mortality for that patient, so the treat-if-benefit rule treats everyone left of the dashed line. The patients close to the dashed line are the ones for whom the rule is least certain, because a small estimation error flips their decision."
+#| fig-cap: "Estimated conditional average treatment effects of HAART on death within five years, one per patient, from the causal forest's out-of-bag predictions. Negative values mean HAART is predicted to lower mortality for that patient, so the treat-if-benefit rule treats everyone left of the dashed line. The patients close to the dashed line are the ones for whom the rule is least certain, because a small estimation error flips their decision."
 #| code-fold: true
 library(ggplot2)
 ggplot(data.frame(tau = tau_hat), aes(tau)) +
   geom_histogram(bins = 40, fill = "steelblue", alpha = 0.85) +
   geom_vline(xintercept = 0, linetype = "dashed") +
-  labs(x = "Estimated CATE: risk difference for death during follow-up, HAART minus no HAART", y = "Patients",
+  labs(x = "Estimated CATE: risk difference for death within five years, HAART minus no HAART", y = "Patients",
        title = "Who does the rule decide to treat?") +
   theme_minimal()
 ```
 
-@fig-otr-cate shows the whole distribution of those estimates, which matters more here than the median. What a rule does depends on how many patients fall on each side of zero, and on how close to zero they sit.
+@fig-otr-cate shows the whole distribution of those estimates. What a rule does depends on how many patients fall on each side of zero, and on how close to zero they sit. Here `r format(sum(rule), big.mark = ",")` of the `r format(nrow(hb), big.mark = ",")` estimates are below zero, and the rule treats those patients.
 
 The second step asks what the rule would achieve. Value it with the augmented estimator above, using a propensity model and an outcome model for the two nuisance functions. The helper values any 0/1 rule on any subset of patients, which the held-out evaluation below needs.
 
 ```{r}
 #| label: otr-value
-g_hat <- predict(glm(ever_haart ~ age + sex + cd4_sqrt_baseline,
+g_hat <- predict(glm(haart ~ age + sex + cd4_sqrt_baseline,
                      family = binomial, data = hb), type = "response")
-qfit  <- glm(died ~ ever_haart + age + sex + cd4_sqrt_baseline,
+qfit  <- glm(died ~ haart + age + sex + cd4_sqrt_baseline,
              family = binomial, data = hb)
 
 value_of <- function(d, idx = seq_len(nrow(hb))) {
-  nd <- hb[idx, ]; nd$ever_haart <- d[idx]
+  nd <- hb[idx, ]; nd$haart <- d[idx]
   Qd <- predict(qfit, newdata = nd, type = "response")
   gd <- ifelse(d[idx] == 1, g_hat[idx], 1 - g_hat[idx])
   mean(Qd + (A[idx] == d[idx]) / gd * (Y[idx] - Qd))
@@ -161,7 +161,7 @@ blanket <- c(`Treat all`    = value_of(rep(1L, nrow(hb))),
 round(blanket, 4)
 ```
 
-Read these as mortality risks under each policy, so lower is better. Treating everyone gives a lower risk than treating no one, which is the expected direction for HAART and also the direction in which the immortal time bias pushes. The CATE rule lands at essentially the same risk as treating everyone. With `r sum(Y)` deaths in `r format(nrow(hb), big.mark = ",")` patients that is all the data can support: there is not enough information in this cohort to improve on the blanket policy.
+Read these as five-year risks of death under each policy, so lower is better. Treating everyone gives a far lower risk than treating no one. The CATE rule lands at essentially the same risk as treating everyone, as it should when treating everyone is the optimal rule.
 
 ### An interpretable rule
 
@@ -181,7 +181,7 @@ c(`share treated` = round(mean(tree_rule), 3),
   `value, same data that fit the tree` = round(value_of(tree_rule), 4))
 ```
 
-That value is far better than the one for treat-all, and it is also not credible. The tree was chosen to maximize value on the same patients it is now being valued on, so the comparison rewards it for fitting this cohort's noise. Splitting the sample removes that advantage: fit the tree on part of the cohort, then value it both where it was learned and on the patients left out.
+Because treating everyone is the optimal rule here, a tree that withholds HAART from some patients can look better than treat-all only by fitting noise. The tree was chosen to maximize value on the same patients it is now valued on, which rewards exactly that. Splitting the sample removes the advantage: fit the tree on part of the cohort, then value it both where it was learned and on the patients left out.
 
 ```{r}
 #| label: otr-honest
@@ -208,7 +208,7 @@ The same procedure produced both numbers, on the same cohort, with the same dept
 
 ```{r}
 #| label: fig-otr-value
-#| fig-cap: "Estimated risk of death during follow-up under each policy, lower being better. The policy-tree bars average the two trees from a two-fold split; evaluated on the half of the cohort that selected it, each tree appears to cut mortality to almost nothing. Evaluated on patients it never saw, the same procedure does worse than treating everyone. The gap between those two bars is optimism, and it is the reason a learned rule must be valued out of sample."
+#| fig-cap: "Estimated five-year risk of death under each policy, lower being better. The policy-tree bars average the two trees from a two-fold split, each valued on the half of the cohort that selected it (in-sample) and on the other half (held out). The gap between those two bars is the optimism of valuing a rule on the data that selected it."
 #| code-fold: true
 vals <- data.frame(
   policy = c("Treat none", "Treat all", "CATE rule",
@@ -224,31 +224,31 @@ ggplot(vals, aes(reorder(policy, risk), risk, fill = kind)) +
   scale_fill_manual(values = c("Blanket policy" = "grey60", "Learned rule" = "#2c7fb8",
                                "Optimistic" = "#fdae61", "Honest" = "#d95f02")) +
   scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
-  labs(x = NULL, y = "Estimated risk of death during follow-up under the policy", fill = NULL,
+  labs(x = NULL, y = "Estimated five-year risk of death", fill = NULL,
        title = "Valuing a learned rule on the data that produced it") +
   theme_minimal() + theme(legend.position = "bottom")
 ```
 
-The positivity requirement of @sec-otr-identification takes a concrete form here. The policy tree printed above assigns *no treatment* to the younger patients below its CD4 cutpoint. If essentially everyone in that group was treated, the value estimate for that group rests on almost no untreated patients, so it is an extrapolation from the treated. Run the per-stratum positivity check from @sec-positivity-overlap on the groups the rule creates, and not only on the cohort as a whole. A rule that depends on a near-empty treatment arm is a hypothesis, not a recommendation.
+The split-sample comparison (@fig-otr-value) puts the optimism at `r round(100 * (mean(held_out) - mean(in_sample)), 1)` percentage points of mortality, on a cohort where the whole treat-all versus treat-none gap is `r round(100 * (blanket[["Treat none"]] - blanket[["Treat all"]]), 1)` points.
 
-
-## Limitations
-
-Positivity fails most easily inside the subgroups the rule itself creates. A rule defines new subpopulations by the treatment it assigns and then needs the counterfactual outcome of each one under that assignment, so it is unusually easy to ask the data for a comparison they cannot support.
-
-A rule is least trustworthy for the patients near its decision boundary. Where a patient's true benefit is near zero the decision is driven by noise, and if the true benefit is exactly zero for a group of patients, the value of the optimal rule is a non-regular target and naive confidence intervals understate the uncertainty. Use the sample-splitting estimators built for this problem, and report which patients sit near the boundary (@fig-otr-cate shows where they fall in the HAART cohort).
-
-Valuing a learned rule on the data that selected it overstates what the rule would achieve. The split-sample comparison above (@fig-otr-value) put that optimism at `r round(100 * (mean(held_out) - mean(in_sample)), 1)` percentage points of mortality, on a cohort where the whole treat-all versus treat-none gap is `r round(100 * (blanket[["Treat none"]] - blanket[["Treat all"]]), 1)` points. Estimate the value of a learned rule with cross-fitting or on held-out data, never with the fit that selected it. When the goal is a deployable recommendation, prefer a simple prespecified rule class.
+The positivity requirement of @sec-otr-identification takes a concrete form here. Each leaf of the policy tree printed above assigns one treatment to a group of patients. If almost no one in a leaf received the treatment the tree assigns there, the value estimate for that leaf rests on very few patients, so it is an extrapolation. Run the per-stratum positivity check from @sec-positivity-overlap on the groups the rule creates, and not only on the cohort as a whole. A rule that depends on a near-empty treatment arm is a hypothesis, not a recommendation.
 
 
 ## Software
 
-`policytree`, used above, learns shallow interpretable trees that maximize estimated value and pairs naturally with `grf` causal forests. `DynTxRegime` implements both routes described above: regression-based estimators, which model the outcome and threshold it, and value-search estimators, which search over rules directly. It covers rules applied at one decision point and at several. Super Learner is a good choice for the outcome and propensity nuisance models the value estimator needs. This chapter stays with `grf`, `policytree`, and base R so that each step remains visible.
+`DynTxRegime` implements both routes described above: regression-based estimators, which model the outcome and threshold it, and value-search estimators, which search over rules directly. It covers rules applied at one decision point and at several.
 
 
-## Connections to other chapters
+## Summary
 
-This chapter is the decision-making counterpart to @sec-effect-modification: the CATE is the input, and a rule together with its value is the output. The value estimator is the augmented estimator of @sec-doubly-robust-tmle applied to a rule-assigned treatment, and the inference cautions are the cross-fitting ideas of @sec-advanced-tmle. When the decision is a sustained, time-updated policy instead of a one-time choice, the longitudinal modified-treatment-policy framework of @sec-applied-lmtp estimates the value of a policy you specify, but it does not search for the best one. Learning an optimal rule over several decision points uses backward induction, from the last decision to the first [@murphy2003optimal; @chakraborty2013dtr]. The rule is only as good as the estimand behind it, which @sec-estimand sets out.
+:::{.callout-tip}
+## Key takeaways
+
+- Positivity fails most easily inside the subgroups the rule itself creates.
+- A rule is least trustworthy for the patients near its decision boundary. Report which patients sit near the boundary.
+- Valuing a learned rule on the data that selected it overstates what the rule would achieve. Estimate the value of a learned rule with cross-fitting or on held-out data, never with the fit that selected it.
+- When the goal is a deployable recommendation, prefer a simple prespecified rule class.
+:::
 
 
 ## Check your understanding
@@ -263,7 +263,7 @@ The rule defines new subpopulations by the treatment it assigns, and it then nee
 <details>
 <summary><strong>Q2. A colleague reports a confidence interval for the value of the optimal rule using the same forest that selected the rule, on the same data. Name the two problems.</strong></summary>
 
-The two problems are optimism and non-regularity. A rule chosen to look good on a dataset overstates its value on that dataset, so the point estimate is biased and needs cross-fitting or held-out evaluation. The worked example shows a policy tree that looked near-perfect in sample and underperformed treat-all out of sample. Separately, the value of the optimal rule is non-regular when the true benefit is exactly zero for a group of patients, and its estimate is unstable when the benefit is near zero, so a plug-in interval is too narrow even after the optimism is removed. Both push the reported interval toward false confidence.
+The two problems are optimism and non-regularity. A rule chosen to look good on a dataset overstates its value on that dataset, so the point estimate is biased and needs cross-fitting or held-out evaluation. The worked example shows this by valuing the same policy-tree procedure on the patients that selected each tree and on held-out patients. Separately, the value of the optimal rule is non-regular when the true benefit is exactly zero for a group of patients, and its estimate is unstable when the benefit is near zero, so a plug-in interval is too narrow even after the optimism is removed. Both push the reported interval toward false confidence.
 
 </details>
 
@@ -273,6 +273,11 @@ The two problems are optimism and non-regularity. A rule chosen to look good on 
 A tree is the better choice when the rule has to be implemented and defended in practice. A shallow tree is readable, applies a small number of cutpoints a clinician can follow, and overfits less because the rule class is small. Thresholding a flexible CATE can yield a rule that is accurate in expectation but opaque and unstable for individual patients near the boundary. The tree trades a little estimated value for interpretability and robustness. Note that "overfits less" is relative: the tree in this chapter still needed out-of-sample valuation.
 
 </details>
+
+
+## What comes next
+
+A rule is a decision made once, at baseline. @sec-treatment-switching adds the choice of estimand when patients switch treatment during follow-up.
 
 
 ## Sources and further reading
@@ -285,8 +290,3 @@ A tree is the better choice when the rule has to be implemented and defended in 
 - @chakraborty2013dtr is a book-length treatment of dynamic treatment regimes.
 - @wager2018estimation and @athey2016recursive are the causal-forest foundations reused here for the CATE step.
 - `policytree` package: <https://cran.r-project.org/package=policytree>
-
-
-## What comes next
-
-A rule is a decision made once, at baseline. @sec-applied-lmtp adds time to the same logic: the decision is remade at every visit, so the regime is a policy over a sequence of decisions and not a single assignment.

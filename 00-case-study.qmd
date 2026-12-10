@@ -4,14 +4,12 @@ format: html
 
 # Running Case Study: Antiretroviral Therapy, HIV Progression, and Longitudinal Confounding {#sec-running-case-study}
 
-*Estimated reading time: 20 minutes*
+*Estimated reading time: 15 minutes*
 
 ::: {.callout-note}
 ## Learning objectives
 - Describe the simulated HIV cohort that runs through the book, what it measures, and the clinical question the rest of the book returns to
 - Identify treatment-confounder feedback in the cohort and say why no single regression handles it
-- State the target trial this book emulates and the estimand it implies
-- Name the other questions the same cohort answers in later chapters
 :::
 
 ```{r}
@@ -25,7 +23,7 @@ knitr::opts_chunk$set(
 )
 ```
 
-One causal question runs through this whole handbook: **does initiating highly active antiretroviral therapy (HAART) reduce mortality among people living with HIV, and if so, by how much?** We answer it with a simulated longitudinal HIV cohort, built to reflect the marginal structural model literature and distributed in the `ipw` R package [@vanderwal2011ipw].
+One causal question runs through this whole handbook: **does initiating highly active antiretroviral therapy (HAART) reduce mortality among people living with HIV, and if so, by how much?** We answer it with a simulated cohort of people living with HIV, followed from seroconversion for up to five years.
 
 
 ## Clinical and epidemiologic motivation
@@ -34,309 +32,155 @@ In the early years of combination antiretroviral therapy, when to start treatmen
 
 Answering the question from observational data takes more than fitting a regression. Physicians do not assign HAART randomly. They start therapy when CD4 cell counts decline and clinical status worsens, so the very biomarkers that predict death also determine who gets treated and when. This is confounding by indication. Because the sickest patients receive the strongest drugs first, a naive comparison of treated with untreated patients can make an effective drug appear harmful.
 
-Baseline confounding is not the whole problem. HAART, once initiated, improves CD4 counts. A patient's CD4 level at any given visit therefore reflects both their underlying disease trajectory and the effects of prior treatment. CD4 count is at once a confounder of future treatment decisions and a mediator of past treatment effects. That pattern, in which a confounder responds to earlier treatment, is treatment-confounder feedback, and it is the defining feature of the dataset. It is also why later chapters develop the longitudinal g-methods, g-computation and inverse probability weighting (IPTW), which are built for exactly this structure.
+Baseline confounding is not the whole problem. HAART, once initiated, improves CD4 counts. A patient's CD4 level at any given visit therefore reflects both their underlying disease trajectory and the effects of prior treatment. CD4 count is at once a confounder of future treatment decisions and a mediator of past treatment effects. That pattern, in which a confounder responds to earlier treatment, is treatment-confounder feedback, and it is the defining feature of the dataset. It is also why later chapters develop the longitudinal g-methods, g-computation and inverse probability of treatment weighting (IPTW), which are built for exactly this structure.
 
 
 ## Why this example is useful
 
 Four features of this cohort make it useful for teaching, and each one forces a decision that a later chapter takes up.
 
-The confounding by indication is severe. HAART initiators had lower CD4 and a worse prognosis when they started, so a crude comparison of initiators with non-initiators mixes the effect of HAART with the effect of being sicker.
+The confounding by indication is strong. Patients are more likely to start HAART when their CD4 count is low, and a low CD4 count also raises the risk of death, so a crude comparison of treated with untreated patients mixes the effect of HAART with the effect of being sicker.
 
 Treatment-confounder feedback through CD4 rules out any single regression. No one regression can adjust for CD4 as a confounder of later treatment and at the same time leave intact its role as a mediator of earlier treatment, and that is what forces the longitudinal g-methods.
 
 The example also demands a clearly specified target trial and estimand before any model is fit. A vague causal question still produces a numerically precise answer, but that answer cannot be interpreted against any well-defined contrast.
 
-The functional forms are unknown as well. How age, sex, and the changing CD4 jointly drive treatment and mortality is plausibly non-linear and interactive. Risk might rise sharply only once CD4 falls below a threshold, or a low CD4 might weigh differently on the initiation decision at different ages. Committing to one parametric form risks the misspecification bias shown in @sec-gcomputation, so the handbook fits the outcome and treatment models with Super Learner (@sec-superlearner) instead of a single guessed regression.
+The functional forms are non-linear as well. In the simulation the risk of death rises only once CD4 falls below 350 cells/µL, and the probability of starting HAART rises in steps as CD4 falls. An analyst of real data would not know such forms in advance. Committing to one parametric form risks the misspecification bias shown in @sec-gcomputation, so the handbook fits the outcome and treatment models with Super Learner (@sec-superlearner) instead of a single guessed regression.
 
 
 ## The observed data
 
-The dataset is distributed as `haartdat` in the `ipw` R package [@vanderwal2011ipw]. It is a *simulated* cohort (not a prospective study) built to reproduce the structure of real HIV cohorts used in the marginal structural model literature [@robins2000msm]. It contains 1,200 people living with HIV observed from HIV seroconversion in person-period (long) format, with one row per patient per fixed 100-day interval. The regular interval grid is a feature of the simulation. In real-world data, visit times would be irregular and would themselves need to be modeled.
+The cohort is simulated for this book. It follows the design of the `haartdat` cohort of the `ipw` R package [@vanderwal2011ipw], which reproduces the structure of the HIV cohorts analyzed in the marginal structural model literature [@robins2000msm]. Each patient is followed from seroconversion (time zero) for up to five years, with a visit every six months (visits 0 to 9). Mortality is set higher than in real cohorts, so that the estimators have enough deaths to work with. The regular six-month grid is a feature of the simulation. In real-world data, visit times would be irregular and would themselves need to be modeled.
 
-The cohort ships with the package, so loading the package and then the dataset is all the setup this chapter needs.
+The code below simulates the cohort from a known model, so the true value of every estimand in the book can be computed. It builds two versions of the cohort, `haart_long` for Part III and `haart_baseline` for Part II, and the function `true_risk()`, which returns the true five-year risk of death under a treatment strategy.
 
 ```{r}
 #| code-fold: true
-library(ipw)
-library(tidyverse)
-data(haartdat)
+#| code-summary: "The code that simulates the cohort"
+#| file: _data/simulate-haart-cohort.R
 ```
 
 ### Variable dictionary
 
 | Variable | Description | Role |
 |----------|-------------|------|
-| `patient` | Patient identifier (1 to 1,200) | Unit of analysis |
-| `tstart` | Start of time interval (days since seroconversion) | Time structure |
-| `fuptime` | End of time interval (days since seroconversion) | Time structure |
-| `haartind` | HAART indicator: 1 if HAART has been initiated by the end of this interval, 0 otherwise | Time-varying treatment (A) |
-| `event` | Death indicator: 1 if the patient died by the end of this interval, recorded after the CD4 measurement and the treatment decision | Outcome (Y) |
+| `patient` | Patient identifier | Unit of analysis |
+| `visit` | Visit number, 0 to 9. Visit $k$ is $6k$ months after seroconversion | Time structure |
+| `age` | Age in years at seroconversion | Baseline confounder (W) |
 | `sex` | Sex: 0 = male, 1 = female | Baseline confounder (W) |
-| `age` | Age in years at follow-up start | Baseline confounder (W) |
-| `cd4.sqrt` | Square root of CD4 cell count (cells/µL) at the end of the interval | Time-varying confounder (L) |
-| `endtime` | Patient's final observed time (days) | Administrative variable |
-| `dropout` | Censoring indicator: 1 if patient dropped out at interval end | Censoring (C) |
+| `cd4` | CD4 cell count (cells/µL) measured at the visit | Time-varying confounder (L) |
+| `haart` | 1 if on HAART from this visit on, 0 otherwise | Time-varying treatment (A) |
+| `dropout` | 1 if lost to follow-up in the six months after the visit | Censoring (C) |
+| `died` | 1 if the patient died in the six months after the visit, 0 otherwise or if `dropout` is 1 | Outcome (Y) |
+| `cd4_baseline` | `haart_baseline` only: CD4 cell count (cells/µL) at seroconversion | Baseline confounder (W) |
+| `cd4_sqrt_baseline` | `haart_baseline` only: square root of `cd4_baseline` | Baseline confounder (W) |
+| `fup_days` | `haart_baseline` only: days from seroconversion to death, or 1,825 for patients alive at five years | Time structure |
 
-: Variables in the `haartdat` person-period cohort and their causal roles. {#tbl-data-dictionary}
+: Variables in the two versions of the simulated HIV cohort and their causal roles. `haart_long` has one row per patient per visit, and `haart_baseline` has one row per patient. {#tbl-data-dictionary}
 
-@tbl-data-dictionary lists each variable with the role it plays, and every later chapter refers back to those roles. Three of them carry the causal structure. `haartind` is the treatment, recording whether HAART has been initiated by the end of an interval, and `event` is the outcome, recording death by the end of an interval. The third is `cd4.sqrt`, the one time-varying confounder: a consequence of past treatment that also drives future treatment decisions. That last role is the reason the cohort needs longitudinal methods rather than a single regression.
+@tbl-data-dictionary lists each variable with the role it plays, and every later chapter refers back to those roles. In `haart_long`, three of them carry the causal structure: the treatment `haart`, the outcome `died`, and `cd4`, the one time-varying confounder, which is a consequence of past treatment and also drives future treatment decisions. That last role is the reason the cohort needs longitudinal methods rather than a single regression. `haart_baseline` keeps `patient`, `age`, `sex`, `haart` and `died` and adds the last three columns of the table. In it, `haart` is 1 if HAART started at seroconversion and 0 if it never started, and `died` is 1 if the patient died within five years.
 
-The person-period layout gives each patient a different number of rows. Each patient contributes between `r min(table(haartdat$patient))` and `r max(table(haartdat$patient))` rows (median `r median(table(haartdat$patient))`), corresponding to 100-day intervals from seroconversion through up to day `r format(max(haartdat$fuptime), big.mark = ",")`. The treatment variable `haartind` is absorbing: once a patient initiates HAART, it stays 1 for all subsequent intervals. Among the 1,200 patients, `r sum(tapply(haartdat$haartind, haartdat$patient, max))` (`r round(100 * mean(tapply(haartdat$haartind, haartdat$patient, max)))`%) initiate HAART during follow-up.
+The long layout gives each patient one row per visit until death, dropout, or the last visit. Each of the `r format(length(unique(haart_long$patient)), big.mark = ",")` patients contributes between `r min(table(haart_long$patient))` and `r max(table(haart_long$patient))` rows, and `r format(sum(table(haart_long$patient) == n_visits), big.mark = ",")` (`r round(100 * mean(table(haart_long$patient) == n_visits))`%) are seen at all ten visits. HAART is never stopped once started, so `haart` stays 1 from the visit at which it starts. Over follow-up, `r format(sum(tapply(haart_long$haart, haart_long$patient, max)), big.mark = ",")` patients (`r round(100 * mean(tapply(haart_long$haart, haart_long$patient, max)))`%) start HAART, `r sum(haart_long$died)` die, and `r sum(haart_long$dropout)` drop out.
 
-The order in which the variables are recorded within an interval is what makes a causal analysis possible at all. The main time-varying confounder, `cd4.sqrt`, is measured at the end of each interval but *before* the treatment and censoring decisions that occur at that same interval's end. With CD4 measured first and treatment and outcome following, causal identification is possible under the **sequential exchangeability** assumption, the longitudinal version of the point-treatment exchangeability assumption from @sec-short-course.
-
-Sequential exchangeability says that at each time point, conditional on the measured past (the baseline covariates, the history of the time-varying confounder, and past treatment, among patients still in follow-up), the treatment decision is independent of future potential outcomes. Informally, once we account for everything measured up to the moment of each treatment decision, the patients who do and do not initiate at that visit are comparable, and no unmeasured confounder drives both the decision and the outcome.
+The order of events within a visit is what makes a causal analysis possible at all. At each visit CD4 is measured first, then the decision to start HAART is made, and death or dropout can follow in the six months before the next visit. With CD4 measured before each treatment decision and the outcome following that decision, causal identification is possible under the **sequential exchangeability** assumption, the longitudinal version of the exchangeability assumption that @sec-roadmap states for a treatment given once.
 
 
 ### Example patient trajectories
 
-What does treatment-confounder feedback look like in an individual record? The figure below follows three patients, plotting their CD4 counts across follow-up and marking the interval in which each started HAART.
+What does treatment-confounder feedback look like in an individual record? The figure below follows three patients, plotting their CD4 counts across follow-up and marking the visit at which each started HAART.
 
 ```{r}
 #| label: fig-patient-trajectories
-#| fig-cap: "CD4 count (cells/µL) at the end of each 100-day interval for patients 1, 5, and 10. Dashed vertical lines mark when each patient started HAART, and points are colored by treatment status. Each panel has its own y-axis scale."
+#| fig-cap: "CD4 count (cells/µL) at each visit for three patients, each seen at all ten visits, who started HAART 6, 24, and 42 months after seroconversion. Dashed vertical lines mark the visit at which each patient started HAART, and points are colored by treatment status. Each panel has its own y-axis scale."
 #| fig-width: 8
 #| fig-height: 4
 #| code-fold: true
+library(tidyverse)
 
-example_ids <- c(1, 5, 10)
-
-# Find first HAART initiation time for each patient
-haart_start <- haartdat |>
-  filter(patient %in% example_ids, haartind == 1) |>
+# Visit at which HAART started, for patients seen at all ten visits who started it
+start_visit <- haart_long |>
   group_by(patient) |>
-  summarise(haart_time = min(fuptime), .groups = "drop")
+  filter(n() == n_visits, any(haart == 1)) |>
+  summarise(start = min(visit[haart == 1]), .groups = "drop")
 
-haartdat |>
+# The first such patient to start at each of visits 1, 4, and 7
+example_ids <- start_visit |>
+  filter(start %in% c(1, 4, 7)) |>
+  group_by(start) |>
+  slice(1) |>
+  pull(patient)
+panel_of <- function(id) {
+  factor(id, levels = example_ids, labels = paste("Patient", example_ids))
+}
+
+haart_long |>
   filter(patient %in% example_ids) |>
-  mutate(cd4 = cd4.sqrt^2) |>
-  ggplot(aes(x = fuptime, y = cd4)) +
+  mutate(months = 6 * visit, panel = panel_of(patient)) |>
+  ggplot(aes(x = months, y = cd4)) +
   geom_line(color = "grey40") +
-  geom_point(aes(color = factor(haartind)), size = 1.5) +
+  geom_point(aes(color = factor(haart)), size = 1.5) +
   geom_vline(
-    data = haart_start |> mutate(cd4 = NA),
-    aes(xintercept = haart_time),
+    data = start_visit |>
+      filter(patient %in% example_ids) |>
+      mutate(panel = panel_of(patient)),
+    aes(xintercept = 6 * start),
     linetype = "dashed", color = "steelblue", linewidth = 0.7
   ) +
-  facet_wrap(~ paste("Patient", patient), scales = "free_y") +
+  facet_wrap(~ panel, scales = "free_y") +
+  scale_x_continuous(breaks = seq(0, 54, 12)) +
   scale_color_manual(
     values = c("0" = "grey50", "1" = "steelblue"),
     labels = c("Pre-HAART", "On HAART"),
     name = "Treatment status"
   ) +
   labs(
-    x = "Follow-up time (days since seroconversion)",
+    x = "Months since seroconversion",
     y = "CD4 count (cells/\u00B5L)"
   ) +
   theme_minimal() +
   theme(legend.position = "bottom")
 ```
 
-The figure shows CD4 trajectories on the original (back-transformed) scale. Each of the three patients initiates HAART at a different time, and CD4 counts fluctuate throughout follow-up. Across the cohort as a whole, treatment timing depends on the CD4 trajectory and treatment itself changes that trajectory, and this two-way dependence is what makes causal inference here hard.
+In all three patients CD4 falls until HAART starts and rises afterward. Across the cohort as a whole, treatment timing depends on the CD4 trajectory and treatment itself changes that trajectory, and this two-way dependence is what makes causal inference here hard.
 
 
-### Cohort summary of baseline characteristics
+## Two versions of the cohort
 
-Several later chapters work with a simpler point-treatment version of the question, contrasting *ever* versus *never* initiating HAART using only baseline confounders. Those are the chapters on g-computation, on IPTW, and on point-treatment targeted maximum likelihood estimation (TMLE). For them we collapse the longitudinal data into a baseline snapshot with one row per patient.
+Part II uses `haart_baseline`, in which HAART is decided once, at seroconversion, and nobody drops out. Treatment and its confounders (age, sex, and CD4 at seroconversion) are all fixed at time zero, so the point-treatment analyses of Part II carry no immortal time. Their target is the five-year risk difference between starting HAART at seroconversion and never starting it. Part III uses `haart_long`, in which HAART can start at any visit and patients drop out, to estimate the effect of strategies that start HAART when CD4 falls, such as the target trial protocol of @sec-roadmap. Because the data are simulated, the true value of each estimand is known, and @sec-case-study-synthesis compares the book's estimates with those true values.
 
-:::{.callout-warning}
-## Immortal time bias in the point-treatment version
-Defining treatment as "ever initiated HAART during follow-up" (`ever_haart = max(haartind)`) and then analyzing it as a baseline exposure is not an unbiased analysis of the HAART question. Because `haartind` is an absorbing, time-varying event collapsed to a single baseline label, every patient counted as an "ever initiator" is guaranteed to have survived until their initiation time. That guaranteed survival is the **immortal time bias** [@suissa2008immortal] described in @sec-roadmap and repaired in @sec-design-time-zero. The point-treatment chapters use this collapse purely to teach estimator mechanics (g-computation, IPTW, TMLE) on one familiar dataset, not to estimate the HAART effect correctly. The unbiased treatment of this question requires the longitudinal methods developed in Part III, the g-methods and the doubly robust L-TMLE (@sec-longitudinal-confounding, @sec-illustrated-ltmle), which respect treatment timing.
-:::
-
-With that caveat recorded, @tbl-baseline-summary summarizes the baseline snapshot: how many patients it holds, how many died, and the distribution of the covariates the point-treatment chapters adjust for. Those are the confounders every estimator in Part II is given.
+@tbl-baseline-summary describes `haart_baseline`. Patients who started HAART at seroconversion had a lower median CD4 count than those who never started (`r median(haart_baseline$cd4_baseline[haart_baseline$haart == 1])` against `r median(haart_baseline$cd4_baseline[haart_baseline$haart == 0])` cells/µL), which is the confounding by indication that every estimator in Part II adjusts for, together with age and sex.
 
 ```{r}
 #| label: tbl-baseline-summary
-#| tbl-cap: "Number of patients, percent female, median age (years), and median CD4 count (cells/µL) at baseline, and the percentages who initiated HAART, died, or dropped out during follow-up, in the simulated HAART cohort."
+#| tbl-cap: "Patients in `haart_baseline` by whether they started HAART at seroconversion: number of patients, percentage female, median age (years) and median CD4 count (cells/µL) at seroconversion, and percentage who died within five years."
 #| code-fold: true
-haart_baseline <- haartdat |>
-  group_by(patient) |>
-  summarise(
-    sex = first(sex),
-    age = first(age),
-    cd4_baseline = first(cd4.sqrt)^2,
-    cd4_sqrt_baseline = first(cd4.sqrt),
-    ever_haart = max(haartind),
-    died = max(event),
-    dropout = max(dropout),
-    total_fup_days = max(fuptime),
-    .groups = "drop"
+summarise_group <- function(d, group) {
+  data.frame(
+    group, nrow(d), 100 * mean(d$sex), median(d$age),
+    median(d$cd4_baseline), 100 * mean(d$died)
   )
+}
 
-haart_baseline |>
-  summarise(
-    n = n(),
-    pct_female = mean(sex) * 100,
-    median_age = median(age),
-    median_cd4 = median(cd4_baseline),
-    pct_ever_haart = mean(ever_haart) * 100,
-    pct_died = mean(died) * 100,
-    pct_dropout = mean(dropout) * 100
-  ) |>
-  knitr::kable(digits = 1)
+rbind(
+  summarise_group(filter(haart_baseline, haart == 1), "Started HAART at seroconversion"),
+  summarise_group(filter(haart_baseline, haart == 0), "Never started HAART"),
+  summarise_group(haart_baseline, "All patients")
+) |>
+  knitr::kable(
+    digits = 1, format.args = list(big.mark = ","),
+    col.names = c("Group", "Patients", "Female (%)", "Median age (years)",
+                  "Median CD4 (cells/\u00B5L)", "Died within five years (%)")
+  )
 ```
 
-Sex, age, and baseline CD4 are the three confounders the point-treatment chapters adjust for. The initiation, death, and dropout percentages describe events that happen after the snapshot is taken, which is why the collapse needs the warning above.
 
+## What comes next
 
-## The causal question
-
-The primary causal question is:
-
-> **Among people living with HIV under longitudinal follow-up from seroconversion, what would the risk of death have been under a strategy of initiating HAART when clinically indicated, compared with a strategy of never initiating HAART during follow-up?**
-
-"Clinically indicated" here means a CD4-driven initiation rule consistent with the guidance in force during the cohort era. To make that concrete, we take the rule to be *initiate HAART at the first interval at which CD4 falls below 350 cells/µL* and continue thereafter.
-
-To fix a target parameter, let $Y^{\bar{a}}(\tau)$ denote the counterfactual indicator of death by horizon $\tau$ had a patient followed treatment strategy $\bar{a}$ from time zero. The overbar marks a whole treatment history, one value per interval. Write $d$ for the dynamic rule "initiate HAART at the first interval with CD4 below 350 cells/µL and continue thereafter," and $\bar{0}$ for the static "never initiate" strategy. A strategy is dynamic when the treatment it assigns depends on a patient's changing covariates, here CD4, and static when it does not. The primary estimand is the marginal **risk difference** in five-year (day-1825) all-cause mortality:
-
-$$
-\text{RD}(\tau) \;=\; \Pr\!\left\{Y^{d}(\tau) = 1\right\} \;-\; \Pr\!\left\{Y^{\bar{0}}(\tau) = 1\right\}, \qquad \tau = 1825 \text{ days}.
-$$
-
-Later chapters reuse $\text{RD}(\tau)$ as the target parameter, so the same symbol carries across estimators.
-
-The threshold defines the **intervention regime we want to evaluate**, the counterfactual strategy whose mortality risk we are estimating. It does *not* describe the policy under which the observed data were generated. In the `haartdat` simulation, HAART initiation is not triggered by a hard CD4 cutoff but by a probabilistic model in which the hazard of initiating increases as CD4 falls (and also depends on age and sex). The causal analysis estimates what would have happened under the threshold strategy, even though the initiation process that generated the observed data is probabilistic and depends on several covariates.
-
-The comparator strategy, "never initiate HAART," is the static contrast used in the marginal structural model literature. It is also the longitudinal analogue of the *ever versus never* contrast that @sec-gcomputation through @sec-doubly-robust-tmle estimate on the baseline snapshot. We set a dynamic strategy against a static one on purpose. A single regression cannot estimate the risk under the dynamic strategy without inducing bias, and once CD4 responds to earlier HAART it cannot estimate the risk under the static strategy either. That is the failure the g-methods of Part III are built to avoid. The clinically most relevant comparison is between CD4-driven initiation rules at different thresholds, *initiate at CD4 < 350* against *initiate at CD4 < 200*, say. @sec-applied-lmtp takes that comparison up, with rules at several thresholds, each compared against the observed treatment pattern.
-
-The question asks about sustained treatment strategies, not about a single-timepoint comparison of treated with untreated patients. Asked causally, it is what would happen if we could assign treatment strategies to everyone, removing the influence of confounding on the treatment decision. Asked associationally, it compares the patients who happened to initiate HAART with those who did not, and that comparison is confounded by indication.
-
-
-## The target trial
-
-To make the causal question precise, we specify the randomized trial we would ideally conduct [@hernan2016target]. This target trial protocol is the design template that the observational analysis tries to emulate.
-
-| Component | Specification |
-|-----------|---------------|
-| **Eligibility** | Adults living with HIV at seroconversion, antiretroviral-naive |
-| **Time zero** | Date of HIV seroconversion |
-| **Treatment strategies** | (1) Initiate HAART at the first interval at which CD4 falls below 350 cells/µL and continue thereafter, vs. (2) never initiate HAART during follow-up |
-| **Assignment** | Random assignment to strategy at time zero |
-| **Outcome** | All-cause mortality by day 1825 (five years) |
-| **Follow-up** | From seroconversion until death, dropout, or administrative end of study (up to 3,700 days) |
-| **Causal contrast** | Risk difference in five-year (day-1825) all-cause mortality |
-| **Analysis** | Per-protocol: we estimate the effect of *adhering to* each sustained strategy, since the scientific question is about treatment strategies rather than randomized assignment. An observational analogue of the intention-to-treat (ITT) effect would classify people by the strategy they start at time zero, but at time zero both strategies withhold HAART from anyone whose CD4 is at or above 350 cells/µL, so it cannot tell the strategies apart for those patients. @sec-roadmap discusses the ITT-vs-per-protocol choice as part of the Causal Roadmap, and @sec-longitudinal-confounding walks through how the per-protocol effect is identified from observational data by the g-computation formula. |
-
-Writing the protocol down settles the causal question before any statistical method is chosen, and it makes the identifying assumptions transparent, because the question is now about what would have happened under two specific, well-defined treatment strategies. The protocol also shows where the observational data fall short of that ideal: treatment was not randomly assigned, but determined by changing clinical status. @sec-roadmap sets out how to bridge from the ideal trial to the data we actually have.
-
-
-## Causal structure
-
-### A simplified DAG for point-treatment chapters
-
-The early chapters on g-computation, IPTW, and TMLE work with a point-treatment simplification, in which treatment is "ever initiated HAART" and all confounders are measured at baseline. The figure below draws that simplification as a directed acyclic graph (DAG).
-
-```{r}
-#| label: fig-simple-dag
-#| fig-cap: "Simplified point-treatment DAG for the HAART example. Baseline confounders (age, sex, CD4) affect both treatment and mortality."
-#| fig-width: 6
-#| fig-height: 4
-#| code-fold: true
-library(dagitty)
-library(ggdag)
-
-simple_dag <- dagify(
-  A ~ W_age + W_sex + W_cd4,
-  Y ~ A + W_age + W_sex + W_cd4,
-  exposure = "A",
-  outcome = "Y",
-  coords = list(
-    x = c(W_age = 0, W_sex = 0, W_cd4 = 0, A = 1, Y = 2),
-    y = c(W_age = 1.5, W_sex = 1, W_cd4 = 0.5, A = 0, Y = 0)
-  ),
-  labels = c(
-    W_age = "Age", W_sex = "Sex", W_cd4 = "Baseline\nCD4",
-    A = "HAART\ninitiation", Y = "Death"
-  )
-)
-
-ggdag(simple_dag, text = FALSE, use_labels = "label") +
-  theme_dag() +
-  labs(title = "Point-treatment DAG")
-```
-
-If HAART really were decided once at baseline, then under the assumptions of consistency, exchangeability conditional on those baseline confounders, and positivity, its causal effect on mortality would be identified by the g-computation formula [@hernan2020whatif]. The collapsed `ever_haart` variable is not decided once at baseline, so this graph describes a convenient simplification of the cohort and not the cohort itself.
-
-### The longitudinal DAG: treatment-confounder feedback
-
-The longitudinal structure is where the complexity lies. The figure below draws two consecutive intervals, which is the smallest picture in which the feedback loop between CD4 and HAART is visible.
-
-```{r}
-#| label: fig-longitudinal-dag
-#| fig-cap: "Longitudinal DAG for the HAART example over two consecutive intervals, t and t+1. HAART(t) affects CD4(t+1), which affects HAART(t+1): the treatment-confounder feedback."
-#| fig-width: 8
-#| fig-height: 5
-#| code-fold: true
-long_dag <- dagify(
-  L1 ~ W,
-  A1 ~ L1 + W,
-  L2 ~ A1 + L1 + W,
-  A2 ~ L2 + A1 + W,
-  Y ~ A2 + A1 + L2 + L1 + W,
-  C ~ L2 + A1 + W,
-  exposure = "A1",
-  outcome = "Y",
-  coords = list(
-    x = c(W = 0, L1 = 1, A1 = 2, L2 = 3, A2 = 4, Y = 5.5, C = 4.5),
-    y = c(W = 1, L1 = 1, A1 = 0, L2 = 1, A2 = 0, Y = 0, C = 1.5)
-  ),
-  labels = c(
-    W = "Baseline\n(age, sex)",
-    L1 = "CD4(t)",
-    A1 = "HAART(t)",
-    L2 = "CD4(t+1)",
-    A2 = "HAART(t+1)",
-    Y = "Death",
-    C = "Dropout"
-  )
-)
-
-ggdag(long_dag, text = FALSE, use_labels = "label") +
-  theme_dag() +
-  labs(title = "Longitudinal DAG with treatment-confounder feedback")
-```
-
-Two of the arrows carry the feedback. HAART(t) points into CD4(t+1), which is the effect of treatment on the confounder, and CD4(t+1) points into HAART(t+1), which is the confounder's influence on the next treatment decision. Together those two arrows make CD4 at once a confounder of future treatment and a consequence of past treatment, and that is what treatment-confounder feedback means. Dropout is drawn as depending on CD4 levels and prior treatment, which raises the possibility of informative censoring.
-
-Identifying the dynamic-rule effect from these data rests on three longitudinal assumptions [@robins1986gformula]:
-
-- **Sequential consistency**: a patient's observed outcome equals the counterfactual outcome under the treatment history they actually followed.
-- **Sequential exchangeability**: at each interval, treatment and dropout are each independent of the future potential outcomes given the measured past.
-- **Sequential positivity**: at every covariate history, there is a positive probability of following each strategy (the CD4 threshold rule and never initiating) and of remaining in follow-up.
-
-### Mapping the DAG to the observed data
-
-The person-period structure of `haartdat` maps directly onto this longitudinal DAG, with each row standing for one time slice. Within an interval we adopt a fixed ordering, all of it resolved at the interval's end: CD4 ($L_t$) is measured first, then the treatment and censoring decisions are taken ($A_t$, $C_t$), and death ($Y_t$) is recorded last, after both. The variables map as follows: `cd4.sqrt` is $L_t$, `haartind` is $A_t$, `event` is $Y$, `dropout` is $C$, and `age` and `sex` are the baseline covariates $W$.
-
-
-## Limitations of standard approaches
-
-Because CD4 both responds to HAART and drives the next initiation decision, a regression fit to this cohort can mislead whether or not it adjusts for the changing CD4. A crude comparison of treated and untreated patients is confounded by indication. Adjusting for baseline covariates alone leaves out the fact that CD4 changes over follow-up. Adjusting for time-varying CD4 in a pooled regression blocks part of the pathway through which HAART reduces mortality. @sec-regression-vs-causal works through all three failures in detail and motivates the g-methods, g-computation and IPTW, together with the doubly robust TMLE that the rest of the handbook develops.
-
-
-## Other questions this cohort will answer
-
-The mortality estimand above is the question the book returns to most often, but the special-topics chapters ask others, some of this cohort and some of their own simulated data:
-
-- **Realistic interventions.** Instead of comparing "treat everyone" with "treat no one," we can shift the *adherence distribution* and ask how much regimen forgiveness (how little treatment failure rises when doses are missed) matters (@sec-adherence-shift), and run the full modified-treatment-policy and dynamic-rule workflow from question to estimate (@sec-applied-lmtp).
-- **The best rule, and for whom.** At what CD4 threshold, and for which patients, is initiation optimal? The applied workflow in @sec-applied-lmtp estimates mortality risk under a CD4-driven dynamic rule, and @sec-optimal-regimes learns a rule from the data and compares its value with treating everyone.
-- **Effect modification.** Does the benefit of HAART differ by baseline CD4 (@sec-effect-modification)?
-- **Time-to-event and competing risks.** Mortality treated as a survival endpoint, with dropout handled as censoring (@sec-tte-competing).
-- **Transportability.** Whether an effect estimated in a trial would carry to a different patient population (@sec-transportability).
-
-This handbook does not take up one further question about the cohort: how much of the mortality benefit runs through CD4 recovery, and how much through other pathways. Answering it calls for a mediation analysis, which treats direct and indirect effects as estimands in their own right. A mediation analysis also needs identification conditions of its own, most notably no unmeasured confounding of the relationship between the mediator and the outcome. @robinsgreenland1992 and @pearl2001mediation set out the framework, and @vanderweele2014mediation handle a confounder of the mediator that treatment itself affects. The [`crumble`](https://github.com/nt-williams/crumble) R package implements targeted estimators for these effects.
-
-
+@sec-regression-vs-causal takes this same cohort and asks what a regression coefficient for HAART does and does not tell you about mortality. @sec-roadmap then adds the seven steps that carry a question like this one from a clinical interest to an estimand, and from an estimand to an estimate. Its last section applies those steps to this cohort and gives the causal question, the target trial protocol, and the causal structure of the HAART example.
 
 
 ## Sources
 
-The `ipw` package and the `haartdat` data [@vanderwal2011ipw], the marginal structural model framework [@robins2000msm], the target-trial emulation framework [@hernan2016target], and the identification results in *Causal Inference: What If* [@hernan2020whatif] are cited inline where they are used. One applied reference has no entry in the bibliography and is listed here directly:
+The design of the cohort comes from the `haartdat` data of the `ipw` package [@vanderwal2011ipw]. The marginal structural model framework [@robins2000msm] is cited inline where it is used. One applied reference has no entry in the bibliography and is listed here directly:
 
 - Hernan MA, Brumback B, Robins JM (2000). Marginal structural models to estimate the causal effect of zidovudine on the survival of HIV-positive men. *Epidemiology* 11(5):561-570.
-
-## What comes next
-
-@sec-regression-vs-causal takes this same cohort and asks what a regression coefficient for HAART does and does not tell you about mortality. @sec-roadmap then adds the seven steps that carry a question like this one from a clinical interest to an estimand, and from an estimand to an estimate.

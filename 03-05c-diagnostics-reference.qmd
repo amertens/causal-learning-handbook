@@ -1,0 +1,1248 @@
+---
+format: html
+---
+
+# Diagnostics Reference {#sec-diagnostics-reference}
+
+This appendix extends @sec-advanced-diagnostics with the detailed checks, and R code for each, on the nuisance models, the efficient influence function (EIF), the performance of the estimator, and longitudinal analyses. The chunks that run use simulated data with two covariates, a binary treatment, and a binary outcome, which the code below creates.
+
+```{r}
+#| include: false
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 7,
+  fig.height = 4,
+  fig.align = "center"
+)
+```
+
+```{r}
+#| code-fold: true
+set.seed(2025)
+n <- 2000
+W1 <- rnorm(n); W2 <- rbinom(n, 1, 0.4)
+A <- rbinom(n, 1, plogis(-0.5 + 0.8 * W1 + 0.5 * W2))
+Y <- rbinom(n, 1, plogis(-1.5 + 0.5 * A + 0.6 * W1 + 0.3 * W2))
+dat <- data.frame(W1, W2, A, Y)
+dat$ps <- predict(glm(A ~ W1 + W2, family = binomial, data = dat), type = "response")
+```
+
+---
+
+## Nuisance model diagnostics {#sec-nuisance-detail}
+
+When machine learning methods estimate the nuisance functions, valid inference usually requires either cross-fitting or a cross-validated variant of targeted maximum likelihood estimation (TMLE). @sec-cv-tmle explains why.
+
+### Super Learner diagnostics
+
+Why does an ensemble fit with an optimality guarantee still need diagnostics? Because the guarantee @sec-superlearner describes is asymptotic: as the sample grows, the Super Learner performs as well as the best convex combination of the candidate learners [@vanderLaan2007superlearner]. In the sample at hand it says nothing, and what the ensemble actually achieves depends on the composition of the candidate library, the cross-validation scheme, and the properties of the data. The diagnostics below check each of those.
+
+#### Cross-validated risk comparisons
+
+The most basic Super Learner diagnostic compares cross-validated risk across candidate learners and the ensemble. For each candidate algorithm $k$ in the library, the cross-validated risk $\hat{R}_{CV}^{(k)}$ is the average loss on held-out validation folds. For continuous outcomes the loss is typically mean squared error. For binary outcomes it is the negative log-likelihood, also called cross-entropy. Report the ensemble risk $\hat{R}_{CV}^{SL}$ alongside the individual learner risks.
+
+The code below fits the Super Learner for the outcome regression and prints that comparison, ordered by cross-validated risk, with each learner's weight in the ensemble beside it.
+
+```{r}
+#| eval: false
+## Super Learner diagnostics for the outcome regression
+library(SuperLearner)
+
+## Define a diverse library
+SL.library <- c("SL.glm", "SL.glmnet", "SL.ranger",
+                 "SL.xgboost", "SL.earth", "SL.nnet")
+
+## Fit Super Learner for Q(A,W) = E[Y | A, W]
+sl_Q <- SuperLearner(
+  Y = dat$Y,
+  X = dat[, c("A", "W1", "W2")],
+  SL.library = SL.library,
+  family = gaussian(),
+  cvControl = list(V = 10)
+)
+
+## Cross-validated risk for each learner
+cat("== Cross-Validated Risk (MSE) ==\n")
+cv_risks <- data.frame(
+  Learner = c(SL.library, "SuperLearner"),
+  CV_Risk = c(sl_Q$cvRisk, min(sl_Q$cvRisk)),
+  Coefficient = c(sl_Q$coef, NA)
+)
+cv_risks <- cv_risks[order(cv_risks$CV_Risk), ]
+print(cv_risks, row.names = FALSE, digits = 4)
+
+## Ratio of ensemble risk to best single learner risk
+discrete_SL_risk <- min(sl_Q$cvRisk)
+cat("\nDiscrete SL risk:", round(discrete_SL_risk, 4), "\n")
+cat("Ensemble improvement:",
+    round((1 - sl_Q$cvRisk[which.min(sl_Q$cvRisk)] / discrete_SL_risk) * 100, 1),
+    "%\n")
+```
+
+Several patterns in the cross-validated risk comparison are diagnostically informative:
+
+- **Ensemble risk much lower than any individual learner**: the library captures complementary aspects of the data-generating process, and the ensemble benefits from combining them.
+- **A single learner dominates** (receiving nearly all the weight): the ensemble reduces to approximately the discrete Super Learner. This may mean the dominant learner is clearly superior, or that the library lacks sufficient diversity.
+- **All learners have similar risk**: the outcome surface may be relatively simple, or the sample size may be too small to discriminate among learners.
+
+Compare the continuous Super Learner (the convex combination with optimized weights) to the discrete Super Learner (the single best learner chosen by cross-validation). When the continuous version improves meaningfully on the discrete one, the ensemble is earning real gains from combining predictions. When the two are essentially equivalent, reporting the simpler discrete Super Learner can buy transparency at no real cost.
+
+#### Learner weight distributions
+
+The Super Learner coefficients, the weights on each candidate algorithm in the convex combination, show which modeling strategies contribute to the ensemble. Reporting them is a minimum diagnostic requirement for any analysis that uses the Super Learner for nuisance estimation.
+
+```{r}
+#| eval: false
+## Learner weight diagnostics
+## Uses sl_Q and SL.library from the template above
+cat("== Super Learner Coefficients (Q model) ==\n")
+coef_df <- data.frame(
+  Learner = SL.library,
+  Weight = round(sl_Q$coef, 4)
+)
+coef_df <- coef_df[order(-coef_df$Weight), ]
+print(coef_df, row.names = FALSE)
+
+## Effective number of learners (analogous to effective sample size)
+weights <- sl_Q$coef
+eff_n_learners <- sum(weights)^2 / sum(weights^2)
+cat("\nEffective number of learners:", round(eff_n_learners, 1),
+    "out of", length(SL.library), "\n")
+```
+
+An effective number of learners close to 1 means a single algorithm dominates the ensemble. That is not necessarily a problem (one learner may be clearly best for this problem), but it warrants a look.
+
+If the dominant learner is highly flexible (a heavily tuned gradient boosting model, say), check that its cross-validated risk is not overly optimistic from information leakage or insufficient regularization. If the dominant learner is simple (main-terms logistic regression), the outcome surface may really be simple, or the sample may be too small for flexible learners to pull ahead.
+
+Examine the coefficient distribution separately for $\bar{Q}$ and $g$, since the two functions can differ in complexity. In many studies, simple learners capture the propensity score model well, because treatment decisions turn on a handful of strong predictors, while the outcome regression needs more flexible modeling.
+
+#### Library sensitivity analysis {#sec-library-sensitivity}
+
+A library sensitivity analysis asks whether the causal estimate is robust to changes in the Super Learner library. Fit the full causal estimator (TMLE or augmented inverse probability weighting, AIPW) under several library specifications (parametric learners only, tree-based learners only, the full library, and the full library plus highly adaptive lasso) and compare the resulting estimates. Close agreement across specifications shows that the causal estimate does not depend on the modeling strategy, though it cannot show that the nuisance function estimates are accurate, since every library can miss the same structure. Divergence means the causal conclusion depends on the modeling choices, which undermines confidence in any single estimate.
+
+```{r}
+#| eval: false
+## Library sensitivity analysis
+libraries <- list(
+  "Parametric only" = c("SL.glm", "SL.glmnet"),
+  "Tree-based only" = c("SL.ranger", "SL.xgboost"),
+  "Full library"    = c("SL.glm", "SL.glmnet", "SL.ranger",
+                         "SL.xgboost", "SL.earth", "SL.nnet"),
+  "Full + HAL"      = c("SL.glm", "SL.glmnet", "SL.ranger",
+                         "SL.xgboost", "SL.earth", "SL.nnet", "SL.hal9001")
+)
+
+lib_results <- data.frame(
+  Library = names(libraries),
+  ATE = NA_real_,
+  SE = NA_real_,
+  CI_lower = NA_real_,
+  CI_upper = NA_real_
+)
+
+for (i in seq_along(libraries)) {
+  fit_lib <- tmle::tmle(
+    Y = dat$Y, A = dat$A, W = dat[, c("W1", "W2")],
+    Q.SL.library = libraries[[i]],
+    g.SL.library = libraries[[i]]
+  )
+  lib_results$ATE[i]      <- fit_lib$estimates$ATE$psi
+  lib_results$SE[i]       <- sqrt(fit_lib$estimates$ATE$var.psi)
+  lib_results$CI_lower[i] <- fit_lib$estimates$ATE$CI[1]
+  lib_results$CI_upper[i] <- fit_lib$estimates$ATE$CI[2]
+}
+
+cat("== Library Sensitivity Analysis ==\n")
+print(lib_results, row.names = FALSE, digits = 4)
+cat("\nRange of ATE estimates:",
+    round(diff(range(lib_results$ATE)), 4), "\n")
+```
+
+This analysis answers a different question from the cross-validated risk comparison. The risk comparison identifies which learners fit the data best. The library sensitivity analysis identifies whether the causal estimate is sensitive to the choice of learners. The cross-validated risk can be similar across libraries (all of them fit the data reasonably well) while the causal estimates diverge (the libraries extrapolate differently in the regions of covariate space that matter for the causal contrast). The reverse is also possible: cross-validated risks that differ substantially while the causal estimates agree, because the differences in fit land in regions irrelevant to the causal parameter.
+
+#### Overfitting detection
+
+Overfitting happens when a learner captures noise in the training data rather than the underlying function, giving predictions that look good in-sample but generalize poorly. Cross-validation is a natural safeguard within the Super Learner, but it does not remove the risk entirely, especially when the sample is small relative to the complexity of the learners.
+
+The main diagnostic for overfitting is the gap between training risk and cross-validated risk for each candidate learner. A large gap means the learner is fitting noise. For parametric models such as logistic regression the gap is usually small. For highly flexible learners such as random forests with very deep trees or neural networks with many hidden units, it can be substantial.
+
+```{r}
+#| eval: false
+## Overfitting diagnostic: training risk vs CV risk
+## Uses sl_Q and SL.library from the first template in this section
+## SuperLearner keeps each learner's predictions from its full-data fit
+train_risks <- numeric(length(SL.library))
+for (k in seq_along(SL.library)) {
+  pred_train <- sl_Q$library.predict[, k]
+  train_risks[k] <- mean((dat$Y - pred_train)^2)
+}
+
+overfit_df <- data.frame(
+  Learner = SL.library,
+  Train_Risk = round(train_risks, 4),
+  CV_Risk = round(sl_Q$cvRisk, 4),
+  Ratio = round(sl_Q$cvRisk / train_risks, 2)
+)
+cat("== Overfitting Diagnostics ==\n")
+print(overfit_df, row.names = FALSE)
+cat("\nRatio >> 1 indicates substantial overfitting.\n")
+```
+
+When overfitting shows up, there are a few options. The most direct is to add regularized variants of the offending learner to the library (replacing a default random forest with one that has a minimum node size constraint). Another is to drop the overfitting learner altogether, though that may cost the library some capacity to capture complex patterns. The Super Learner's cross-validation will naturally downweight overfitting learners in the ensemble, but confirm that it is happening by examining the learner coefficients.
+
+#### Cross-validation scheme and screening
+
+The number of cross-validation folds $V$ affects both the bias and variance of the Super Learner. With $V = 10$ (the default), each learner is trained on 90\% of the data and evaluated on 10\%, giving a reasonably unbiased estimate of out-of-sample risk. Smaller values ($V = 5$) cut computation but can bias the risk estimates, since each learner sees less data. Larger values ($V = 20$ or leave-one-out) reduce bias but raise variance and computational cost.
+
+For small samples ($n < 200$), use more folds than $V = 10$, not fewer: each learner then trains on more of the data, and the cross-validated risk still averages over every observation, so small validation folds do no harm. Leave-one-out suits very small samples [@phillips2023superlearner]. With $V = 5$, or even $V = 3$, each learner would be left too little training data. For very large samples, pushing $V$ beyond 10 buys little and is rarely worth it.
+
+Variable screening within the Super Learner, a data-adaptive step that selects a subset of covariates before fitting each candidate learner, can help when the covariate space is high-dimensional. It also adds a source of variability that the cross-validation must absorb. Perform the screening within each fold, not on the full dataset before cross-validation, or the risk estimate will be optimistically biased. The `SuperLearner` package supports this by pairing learners with screening wrappers in `SL.library` (for example `c("SL.glm", "screen.corP")`), which run inside the cross-validation loop.
+
+### Outcome regression diagnostics
+
+#### Calibration
+
+For binary outcomes, assess calibration by splitting the predicted probabilities into deciles, computing the observed event rate within each decile, and plotting observed against predicted rates. A perfectly calibrated model produces points along the 45-degree line. Systematic departure from it flags miscalibration: predictions that run too high or too low in specific risk strata. @fig-calibration applies this check to a main-terms logistic model of the simulated outcome, on the same data the model was fitted to. In-sample, such a model passes by construction (its calibration intercept and slope are 0 and 1, and with treatment in the model its mean residual in each arm is 0), so a real check uses cross-validated predictions.
+
+```{r}
+#| code-fold: true
+## Calibration plot for binary outcome
+## Assumes Q_pred contains predicted probabilities E[Y|A,W]
+calibration_diagnostic <- function(Y, Q_pred, n_bins = 10) {
+  bins <- cut(Q_pred, breaks = quantile(Q_pred, probs = seq(0, 1, 1/n_bins)),
+              include.lowest = TRUE)
+  cal_df <- data.frame(
+    bin = levels(bins),
+    predicted = tapply(Q_pred, bins, mean),
+    observed  = tapply(Y, bins, mean),
+    n         = tapply(Y, bins, length)
+  )
+
+  ## Calibration slope and intercept
+  cal_model <- glm(Y ~ qlogis(pmin(pmax(Q_pred, 1e-6), 1 - 1e-6)),
+                   family = binomial,
+                   data = data.frame(Y = Y, Q_pred = Q_pred))
+  cal_intercept <- coef(cal_model)[1]
+  cal_slope     <- coef(cal_model)[2]
+
+  cat("Calibration intercept:", round(cal_intercept, 3),
+      "(ideal = 0)\n")
+  cat("Calibration slope:", round(cal_slope, 3),
+      "(ideal = 1)\n")
+
+  library(ggplot2)
+  ggplot(cal_df, aes(x = predicted, y = observed)) +
+    geom_point(aes(size = n)) +
+    geom_abline(intercept = 0, slope = 1, linetype = "dashed") +
+    labs(x = "Predicted probability",
+         y = "Observed proportion") +
+    theme_minimal()
+}
+```
+
+```{r}
+#| label: fig-calibration
+#| fig-cap: "Calibration of a main-terms logistic outcome model, checked on the simulated data it was fitted to: observed event proportion versus mean predicted risk within deciles of predicted risk. The dashed line marks observed equal to predicted. Because the check is in-sample, the printed calibration intercept and slope are 0 and 1 by construction."
+#| code-fold: true
+# Fit a simple outcome model and check how well its predicted risks are calibrated
+Q_pred <- predict(glm(Y ~ A + W1 + W2, family = binomial, data = dat),
+                  type = "response")
+calibration_diagnostic(dat$Y, Q_pred)
+```
+
+For continuous outcomes, assess calibration by plotting predicted against observed values with a smoothed regression line. The slope should be about 1 and the intercept about 0. Substantial departure means the outcome model is systematically over- or under-predicting in certain regions.
+
+#### Residual analysis
+
+Residual analysis for the outcome regression follows the same principles as for any regression model, with one caveat: the goal is an outcome model well-specified enough to support the causal estimator, rather than the best possible prediction of $Y$. Examine the residuals $e_i = Y_i - \hat{\bar{Q}}(A_i, W_i)$ for systematic patterns that betray misspecification.
+
+Plot the residuals against each covariate $W_j$, against the treatment variable $A$, and against the predicted values $\hat{\bar{Q}}(A_i, W_i)$. Systematic trends mean the outcome model is missing something in the data-generating process. Most concerning for causal inference are residual patterns that differ between treatment groups. If the residuals relate to a covariate $W_j$ differently in the treated group than in the control group, the outcome model is misspecified in a way that feeds directly into the estimated treatment effect.
+
+```{r}
+#| code-fold: true
+## Residual diagnostics for outcome regression
+residuals <- dat$Y - Q_pred
+dat$resid <- residuals
+
+## Residuals by treatment group
+cat("== Residual Summary by Treatment Group ==\n")
+cat("Treated:  mean =", round(mean(residuals[dat$A == 1]), 4),
+    " SD =", round(sd(residuals[dat$A == 1]), 4), "\n")
+cat("Control:  mean =", round(mean(residuals[dat$A == 0]), 4),
+    " SD =", round(sd(residuals[dat$A == 0]), 4), "\n")
+
+## Residuals vs each covariate, faceted by treatment
+library(ggplot2)
+p_resid <- ggplot(dat, aes(x = W1, y = resid, color = factor(A))) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "loess", se = FALSE) +
+  facet_wrap(~ A, labeller = labeller(A = c("0" = "Control", "1" = "Treated"))) +
+  labs(x = "Covariate W1 (standard normal)", y = "Observed outcome minus predicted risk") +
+  theme_minimal() +
+  theme(legend.position = "none")
+print(p_resid)
+```
+
+The printed means answer the first question: a mean residual that differs between the arms biases the estimated contrast directly. The two panels answer the second: a smoothed curve that bends in one panel but not the other shows the outcome model missing the effect of `W1` in only one arm, which is the pattern that feeds into the treatment effect.
+
+For continuous outcomes, also examine the residual distribution for non-normality and heteroscedasticity. The asymptotic theory for TMLE and AIPW does not require normally distributed residuals, but heavy-tailed residuals can hurt finite-sample performance by inflating the variance of the efficient influence function. Heteroscedasticity, variance that depends on the covariates, matters less for the point estimate (which is unaffected under correct mean specification) but can degrade the estimator's efficiency and the accuracy of variance estimates.
+
+#### Cross-validated prediction performance
+
+The cross-validated risk of the outcome regression provides a global summary of model fit that accounts for overfitting. For continuous outcomes it is the cross-validated mean squared error $\hat{R}_{CV} = n^{-1} \sum_{i=1}^{n} (Y_i - \hat{\bar{Q}}_{-i}(A_i, W_i))^2$, where $\hat{\bar{Q}}_{-i}$ denotes the fit obtained from the training fold that excludes observation $i$. Compare it with the variance of the outcome, $\text{Var}(Y)$. The ratio $R^2_{CV} = 1 - \hat{R}_{CV} / \text{Var}(Y)$ is a cross-validated $R^2$, the proportion of outcome variance the model explains. For the causal estimator, a higher cross-validated $R^2$ generally translates to a more efficient estimate, because the outcome model explains more of the variation in $Y$ and leaves less to be captured by the weighting term.
+
+A low cross-validated $R^2$ does not by itself signal a problem for the causal analysis. If the outcome is noisy (high residual variance), the outcome model may be well-specified yet unable to explain much of the total variation. The causal estimator then has higher variance but need not be biased. To tell irreducible noise from misspecification, check whether more flexible learners reach a substantially higher $R^2$ than simpler ones. If they cannot, the residual variance is likely irreducible. If they can, the simpler model is misspecified.
+
+#### Subgroup predictive performance
+
+The global cross-validated risk can hide important heterogeneity in model performance across subgroups. The outcome model may fit well on average but poorly in a subgroup that is central to the causal question, such as a low-propensity-score subgroup where the weighting terms in the EIF are large. Poor outcome model performance in high-weight subgroups affects the causal estimate most.
+
+Compute the cross-validated risk separately for clinically relevant subgroups, for treatment groups, and, above all, for strata defined by the propensity score. For a binary outcome, compare each stratum's mean squared error with the average of predicted risk times one minus predicted risk in that stratum, because the squared error grows as risks approach 0.5 even when the model is correct. If the outcome model does substantially worse than that in the tails of the propensity score distribution, where the weights are largest, its misspecification is concentrated where it matters most for the causal estimate.
+
+```{r}
+## Subgroup prediction performance
+## Assess outcome model fit across propensity score strata
+dat$ps_quintile <- cut(dat$ps, breaks = quantile(dat$ps, probs = 0:5/5),
+                        include.lowest = TRUE, labels = 1:5)
+
+subgroup_perf <- do.call(rbind, lapply(1:5, function(q) {
+  idx <- dat$ps_quintile == q
+  data.frame(
+    PS_quintile = q,
+    n = sum(idx),
+    MSE = round(mean(residuals[idx]^2), 4),
+    Mean_abs_resid = round(mean(abs(residuals[idx])), 4),
+    Mean_PS = round(mean(dat$ps[idx]), 3)
+  )
+}))
+
+cat("== Outcome Model Performance by PS Quintile ==\n")
+print(subgroup_perf, row.names = FALSE)
+cat("\nLarger MSE in extreme PS quintiles suggests misspecification\n")
+cat("where weights are largest and the causal estimate is most sensitive.\n")
+```
+
+#### Prediction stability across cross-validation folds
+
+A final outcome regression diagnostic concerns the stability of predictions across cross-validation folds. In cross-fitted estimation, the predicted values $\hat{\bar{Q}}_{-k}(A_i, W_i)$ for observations in fold $k$ come from a model trained on all folds except $k$. A stable model gives similar predictions regardless of which fold is held out. When the predictions swing across folds, so that $\hat{\bar{Q}}_{-k}(A_i, W_i)$ for a fixed observation $i$ changes appreciably with $k$, the outcome model is sensitive to the specific training sample, a form of instability that can degrade the causal estimator.
+
+Implement this by computing, for each observation, the standard deviation of its predicted values across leave-one-fold-out fits, then examining the distribution of those standard deviations. Large prediction variability, especially for observations with extreme propensity scores, signals potential instability in the causal estimate.
+
+### Treatment mechanism diagnostics
+
+#### Propensity score distribution and tail behavior
+
+The propensity score distribution carries two different kinds of information. @sec-positivity-overlap reads it as evidence about positivity, which is an identification assumption. Read instead as a diagnostic for the treatment model, the same distribution says something about how well that model has been estimated. Examine whether the estimated propensity scores are well separated from the boundaries (0 and 1), whether the distribution is smooth and unimodal, and whether it differs systematically across subgroups defined by important covariates.
+
+A multimodal propensity score distribution, with distinct clusters of high and low scores and few observations in between, suggests that treatment assignment is driven by a small number of strong predictors that partition the population into groups with very different treatment probabilities. This need not mean the propensity score model is wrong (it may be capturing the true mechanism faithfully), but it flags a difficult estimation environment where the causal estimate will lean heavily on a few observations with moderate propensity scores.
+
+@sec-positivity-overlap gives the code behind those judgments: the share of propensity scores close to each boundary and the size of the resulting inverse probability weights.
+
+#### Covariate balance diagnostics
+
+Covariate balance is the most practically relevant diagnostic for the treatment model, because it measures directly whether the weighting or adjustment has made the treatment groups comparable on measured confounders. The standardized mean difference (SMD) for each covariate $W_j$ is:
+
+$$
+\text{SMD}_j = \frac{\bar{W}_{j,1} - \bar{W}_{j,0}}{\sqrt{(s_{j,1}^2 + s_{j,0}^2)/2}}
+$$
+
+where $\bar{W}_{j,a}$ and $s_{j,a}^2$ are the mean and variance of $W_j$ in treatment group $a$. After inverse probability weighting, compute the weighted SMD from the weighted means and variances. A common threshold for adequate balance is $|\text{SMD}| < 0.1$, though this is a convention rather than a principled cutoff, and the right threshold depends on the context.
+
+```{r}
+#| eval: false
+#| code-fold: true
+## Covariate balance diagnostics (Love plot)
+compute_smd <- function(W, A, weights = NULL) {
+  if (is.null(weights)) weights <- rep(1, length(A))
+
+  smds <- sapply(1:ncol(W), function(j) {
+    w1 <- weights[A == 1]
+    w0 <- weights[A == 0]
+    x1 <- W[A == 1, j]
+    x0 <- W[A == 0, j]
+
+    mean1 <- weighted.mean(x1, w1)
+    mean0 <- weighted.mean(x0, w0)
+    var1  <- sum(w1 * (x1 - mean1)^2) / sum(w1)
+    var0  <- sum(w0 * (x0 - mean0)^2) / sum(w0)
+
+    (mean1 - mean0) / sqrt((var1 + var0) / 2)
+  })
+  names(smds) <- colnames(W)
+  return(smds)
+}
+
+W <- dat[, c("W1", "W2")]
+ipw <- ifelse(dat$A == 1, 1/dat$ps, 1/(1 - dat$ps))
+
+smd_unadj <- compute_smd(W, dat$A)
+smd_weighted <- compute_smd(W, dat$A, weights = ipw)
+
+balance_df <- data.frame(
+  Covariate = rep(colnames(W), 2),
+  SMD = c(smd_unadj, smd_weighted),
+  Method = rep(c("Unadjusted", "IPW-Weighted"), each = ncol(W))
+)
+
+library(ggplot2)
+ggplot(balance_df, aes(x = abs(SMD), y = Covariate,
+                        color = Method, shape = Method)) +
+  geom_point(size = 3) +
+  geom_vline(xintercept = 0.1, linetype = "dashed", color = "gray50") +
+  labs(x = "Absolute Standardized Mean Difference",
+       title = "Covariate Balance (Love Plot)") +
+  theme_minimal()
+
+cat("== Covariate Balance Summary ==\n")
+cat("Unadjusted max |SMD|:", round(max(abs(smd_unadj)), 3), "\n")
+cat("Weighted max |SMD|:", round(max(abs(smd_weighted)), 3), "\n")
+cat("Unadjusted mean |SMD|:", round(mean(abs(smd_unadj)), 3), "\n")
+cat("Weighted mean |SMD|:", round(mean(abs(smd_weighted)), 3), "\n")
+```
+
+Assess balance not only on the first moments (means) of each covariate but on higher-order terms too: squares, interactions, and quantiles, whenever these bear on the outcome. A treatment model can balance the marginal means of each covariate while leaving substantial imbalance in their joint distribution or their nonlinear transformations. Examining balance for every pairwise interaction may be impractical in high dimensions, but at a minimum assess balance for squares of continuous covariates and for interactions among the strongest confounders.
+
+#### Balance in high dimensions
+
+When the covariate set $W$ is high-dimensional, inspecting an SMD for every covariate becomes unwieldy, and summary measures of overall balance take over. Several are available.
+
+The maximum absolute SMD across all covariates gives a worst-case measure: if it falls below the threshold, so does every individual SMD. The average absolute SMD gives a central-tendency measure. The post-weighting C-statistic (the area under the receiver operating characteristic curve for predicting treatment from covariates in the weighted sample) gives a global measure of residual imbalance. A value near 0.5 means the covariates no longer discriminate between treatment groups after weighting, a sign of adequate balance. A value well above 0.5 signals residual imbalance.
+
+```{r}
+#| eval: false
+## Post-weighting C-statistic
+## Uses ipw, the inverse probability weights from the balance template above
+## Fit a logistic regression predicting A from W using weighted data
+post_wt_model <- glm(A ~ W1 + W2, data = dat,
+                      family = binomial, weights = ipw)
+post_wt_pred <- predict(post_wt_model, type = "response")
+
+## C-statistic (AUC)
+if (requireNamespace("pROC", quietly = TRUE)) {
+  auc_post <- pROC::auc(dat$A, post_wt_pred)
+  cat("Post-weighting C-statistic:", round(as.numeric(auc_post), 3),
+      "(ideal = 0.5)\n")
+}
+```
+
+#### Balance versus predictive accuracy
+
+@sec-nuisance explains why covariate balance matters more than predictive accuracy for the treatment model.
+
+Predictive accuracy, measured by the area under the curve (AUC), Brier score, or cross-validated log-likelihood, captures how well the propensity score model discriminates between treated and untreated individuals. It is desirable insofar as it shows the model has captured the factors that drive treatment assignment. But a highly predictive propensity score model can produce extreme weights, because it assigns very high or very low treatment probabilities to many individuals, and that inflates the variance of the causal estimator and can create practical positivity violations.
+
+Confounding control, measured by covariate balance after weighting, captures whether the treatment model has made the treatment groups comparable. A simpler propensity score model that gives up some predictive accuracy may produce more stable weights, though if the true treatment mechanism has interactions or nonlinearities the simpler model does not capture, it leaves those terms imbalanced. The simpler model pulls the propensity scores toward the center of the distribution, trading some confounding control for lower weight variability.
+
+::: {.callout-important}
+## Covariate selection for the propensity model
+
+Adding covariates to the propensity score model can worsen the causal estimator, even when each added covariate is a real confounder. Each extra covariate raises the dimensionality of the model, which can make the propensity score estimates more variable and the weights more extreme, particularly in small samples. The effect is strongest for covariates that strongly predict treatment but only weakly predict the outcome (instruments or near-instruments): they inflate weight variability while doing little to reduce confounding bias.
+
+The practical upshot is that you should not build the propensity score model by throwing in every available covariate. Variables that strongly predict the outcome but weakly predict treatment generally belong in the model, since they reduce variance without destabilizing the weights. Variables that strongly predict treatment but weakly predict the outcome belong there only cautiously, since they may add more variance than they remove bias. Variables that predict neither should be left out. The directed acyclic graph (DAG) supplies the theory for these decisions. The diagnostics above supply the empirical evidence for evaluating them.
+:::
+
+---
+
+## Doubly robust and EIF-based diagnostics {#sec-eif-detail}
+
+### Efficient influence function structure
+
+@sec-eif gives the efficient influence function for the average treatment effect, evaluated at the estimated nuisance functions. Below, $\bar{Q}_0(a, W) = E_0[Y \mid A=a, W]$ is the true outcome regression, $g_0(1 \mid W) = P_0(A=1 \mid W)$ is the true treatment mechanism, and $\psi_0$ is the true average treatment effect. Evaluated at these true values, the function has mean zero.
+
+@sec-doubly-robust-tmle reads the three parts of that expression (the inverse probability weighted residual, the outcome-model contrast, and the centering constant $-\psi_0$) and says what each one contributes to the estimate. Only one of those readings matters for diagnostics: the weighted residual grows without bound as $g_0$ approaches zero, so when a diagnostic finds a few observations dominating the influence curve, the propensity score is where to look first.
+
+The double robustness property is encoded in the structure of the EIF. Evaluating the estimator at nuisance estimates $(\bar{Q}, g)$ rather than at the truth leaves a second-order remainder. For each counterfactual mean $E[Y(a)]$, this remainder is exactly
+
+$$
+R_2(a) = E_{P_0}\left[\frac{g_0(a \mid W) - g(a \mid W)}{g(a \mid W)}\left(\bar{Q}_0(a, W) - \bar{Q}(a, W)\right)\right],
+$$
+
+and the remainder for the average treatment effect (ATE) is $R_2(1) - R_2(0)$. Each term equals zero whenever either $g = g_0$ (the treatment model is correct) or $\bar{Q} = \bar{Q}_0$ (the outcome model is correct), because it is a product of the treatment-model error $g_0 - g$ and the outcome-model error $\bar{Q}_0 - \bar{Q}$. The estimator's bias is thus a product of the errors in both nuisance functions, a second-order term that vanishes faster than either individual error, provided both are estimated at rates faster than $n^{-1/4}$. This rate condition is the usual sufficient condition for the doubly robust estimator to achieve $\sqrt{n}$-consistency when machine learning estimates both nuisance functions.
+
+### Empirical mean of the EIF as a diagnostic
+
+The empirical mean of the estimated EIF, $P_n \hat{D} = n^{-1}\sum_{i=1}^{n} \hat{D}(O_i)$, is one of the most informative diagnostic quantities for a doubly robust estimator.
+
+For TMLE, this mean is zero by construction, up to numerical tolerance. TMLE updates the initial outcome regression estimate $\hat{\bar{Q}}^0$ through a fluctuation that solves the empirical EIF equation $P_n \hat{D} = 0$. If a TMLE implementation reports a clearly nonzero empirical EIF mean, something has gone wrong numerically in the targeting step, usually a convergence failure in the logistic fluctuation regression or a boundary condition that blocks the update.
+
+AIPW (the one-step estimator) reaches the same equation differently. It computes the empirical mean of the EIF at the initial plug-in estimate $\hat{\psi}^0$ and adds that mean to the plug-in estimate. Centered at the final AIPW estimate, the mean is therefore also zero by construction. The informative number is the mean at the plug-in, which equals the size of the one-step correction. Compare its magnitude with the standard error: if $|P_n \hat{D}| / \text{SE}(\hat{\psi})$ is large, the initial outcome regression was noticeably biased along the EIF direction, and the correction is carrying much of the final estimate.
+
+The template below computes the mean of the estimated EIF for TMLE and, for AIPW, the mean at the initial plug-in estimate.
+
+```{r}
+#| eval: false
+## Empirical EIF mean diagnostic
+## Fit the TMLE and a parametric outcome model on dat. Later templates reuse both.
+tmle_fit <- tmle::tmle(Y = dat$Y, A = dat$A, W = dat[, c("W1", "W2")],
+                       Q.SL.library = c("SL.glm", "SL.ranger"),
+                       g.SL.library = c("SL.glm", "SL.ranger"))
+Q_model <- glm(Y ~ A + W1 + W2, family = binomial, data = dat)
+
+## For TMLE
+IC_tmle <- tmle_fit$estimates$IC$IC.ATE
+cat("== Empirical EIF Mean ==\n")
+cat("TMLE:  mean(IC) =", format(mean(IC_tmle), digits = 6),
+    "(should be ~0 by construction)\n")
+cat("       |mean(IC)| / SE =",
+    round(abs(mean(IC_tmle)) / (sd(IC_tmle) / sqrt(length(IC_tmle))), 4), "\n")
+
+## For AIPW (one-step estimator)
+## Manually compute the one-step EIF
+Q1 <- predict(Q_model, newdata = transform(dat, A = 1), type = "response")
+Q0 <- predict(Q_model, newdata = transform(dat, A = 0), type = "response")
+ps <- dat$ps
+A  <- dat$A
+Y  <- dat$Y
+
+EIF_onestep <- A/ps * (Y - Q1) - (1-A)/(1-ps) * (Y - Q0) + Q1 - Q0
+psi_onestep <- mean(EIF_onestep)  ## one-step (AIPW) estimate
+psi_plugin  <- mean(Q1 - Q0)      ## initial plug-in estimate
+
+## Center the EIF at the plug-in: its mean is the one-step correction.
+## (Centering at psi_onestep instead would give a mean of exactly zero.)
+EIF_plugin <- EIF_onestep - psi_plugin
+cat("\nAIPW:  mean(EIF at plug-in) =", format(mean(EIF_plugin), digits = 6), "\n")
+cat("       |mean(EIF)| / SE =",
+    round(abs(mean(EIF_plugin)) / (sd(EIF_plugin) / sqrt(length(EIF_plugin))), 4), "\n")
+```
+
+### Variance decomposition and outlier influence {#sec-variance-decomposition}
+
+The template below computes the share of the EIF variance that comes from the top 1\%, 5\%, and 10\% of observations, the summary described in @sec-eif, and the approximate change in the estimate from removing one observation.
+
+```{r}
+#| eval: false
+## Variance decomposition and outlier influence
+## Uses tmle_fit from the empirical EIF template above
+IC <- tmle_fit$estimates$IC$IC.ATE
+IC_sq <- IC^2
+total_var <- sum(IC_sq)
+
+## Contribution of top observations
+IC_ranked <- sort(IC_sq, decreasing = TRUE)
+n <- length(IC)
+
+cat("== EIF Variance Decomposition ==\n")
+for (pct in c(0.01, 0.05, 0.10)) {
+  top_n <- ceiling(pct * n)
+  top_var <- sum(IC_ranked[1:top_n])
+  cat(sprintf("  Top %.0f%% of observations (n=%d): %.1f%% of total variance\n",
+              pct * 100, top_n, 100 * top_var / total_var))
+}
+
+## Leave-one-out influence on the point estimate
+## The change in psi_hat from removing observation i is approximately IC_i / n
+loo_influence <- IC / n
+cat("\n== Leave-One-Out Influence ==\n")
+cat("Max influence magnitude:", round(max(abs(loo_influence)), 6), "\n")
+cat("Point estimate:", round(tmle_fit$estimates$ATE$psi, 4), "\n")
+cat("Max possible shift from removing one obs:",
+    round(max(abs(loo_influence)), 6), "\n")
+
+## Flag high-influence observations
+threshold <- 3 * sd(IC)
+high_influence_idx <- which(abs(IC) > threshold)
+cat("\nObservations with |IC| > 3*SD:", length(high_influence_idx), "\n")
+if (length(high_influence_idx) > 0 & length(high_influence_idx) <= 20) {
+  cat("\nHigh-influence observations:\n")
+  high_inf_df <- data.frame(
+    Index = high_influence_idx,
+    IC = round(IC[high_influence_idx], 3),
+    A = dat$A[high_influence_idx],
+    PS = round(dat$ps[high_influence_idx], 4),
+    Y = round(dat$Y[high_influence_idx], 3)
+  )
+  print(high_inf_df, row.names = FALSE)
+}
+```
+
+The template below splits each large EIF value into its weighting and residual components, the two sources that @sec-eif describes.
+
+```{r}
+#| eval: false
+## Decompose large EIF values into weighting and residual components
+## Uses IC and high_influence_idx from the template above, and Q1 and Q0
+## from the empirical EIF template
+## For treated observations
+weight_component <- ifelse(dat$A == 1, 1/dat$ps, 1/(1 - dat$ps))
+residual_component <- ifelse(dat$A == 1,
+                              abs(dat$Y - Q1),
+                              abs(dat$Y - Q0))
+
+## For high-influence observations
+if (length(high_influence_idx) > 0) {
+  decomp_df <- data.frame(
+    Index = high_influence_idx,
+    IC_magnitude = round(abs(IC[high_influence_idx]), 3),
+    Weight = round(weight_component[high_influence_idx], 2),
+    Residual = round(residual_component[high_influence_idx], 3),
+    ## The cut-offs (weight above 5, residual above 2 SD) are illustrative
+    Primary_source = ifelse(
+      weight_component[high_influence_idx] > 5, "Positivity",
+      ifelse(residual_component[high_influence_idx] > 2 * sd(dat$Y),
+             "Model fit", "Mixed"))
+  )
+  cat("\n== Source Decomposition of High-Influence Observations ==\n")
+  print(decomp_df, row.names = FALSE)
+}
+```
+
+This decomposition points to the right fix. If high-influence observations are driven mainly by extreme weights (positivity problems), consider truncation, estimand redefinition, or modified treatment policies. If they are driven mainly by large residuals (model fit problems), consider expanding the Super Learner library, adding relevant covariates to the outcome model, or checking whether the large residuals reflect genuine outliers in the data.
+
+### Targeting step convergence in TMLE
+
+The targeting step, worked through in @sec-doubly-robust-tmle, fits one univariate regression of the outcome on the clever covariate with the initial outcome regression as an offset, and its coefficient $\epsilon$ sets the size of the update. Three things about that single regression can be examined, and each one answers a different question.
+
+The magnitude of the fluctuation parameter $\epsilon$ says how large a correction the targeting step applied. A small $\epsilon$ (close to zero) means the initial outcome regression estimate was already nearly unbiased along the EIF direction, so the plug-in and targeted estimates nearly coincide. A large $\epsilon$ means substantial bias correction, which may reflect poor initial estimation of $\bar{Q}$ or $g$, or a real difference between the plug-in and efficient estimators. There is no established threshold for a large $\epsilon$, because its size depends on the scale of the clever covariate. The gap between the plug-in and targeted estimates, described below, is on the scale of the effect and is easier to judge.
+
+The logistic fluctuation regression should also converge without warnings. Convergence failures can occur when the clever covariate has extreme values (due to positivity violations) or when the initial outcome regression produces predicted values near the boundary of the parameter space (0 or 1 for probabilities). Report and investigate any convergence warning from the `glm` call in the targeting step.
+
+The gap between the initial plug-in estimate $\hat{\psi}^0 = n^{-1}\sum_i (\hat{\bar{Q}}^0(1, W_i) - \hat{\bar{Q}}^0(0, W_i))$ and the targeted estimate $\hat{\psi}^* = n^{-1}\sum_i (\hat{\bar{Q}}^*(1, W_i) - \hat{\bar{Q}}^*(0, W_i))$ measures what the targeting step accomplished. A large gap means the initial estimate was substantially biased and the targeting step is making an important correction. The correction is theoretically valid, but a large one in finite samples can be a warning that the estimator is operating where the asymptotic theory is an unreliable guide.
+
+The chunk below reads all three of these quantities off a fitted `tmle` object.
+
+```{r}
+#| eval: false
+## Targeting step diagnostics for TMLE
+## Uses tmle_fit from the empirical EIF template above
+cat("== TMLE Targeting Step Diagnostics ==\n")
+
+## Plug-in estimate (before targeting)
+Q1_init <- tmle_fit$Qinit$Q[, "Q1W"]
+Q0_init <- tmle_fit$Qinit$Q[, "Q0W"]
+psi_plugin <- mean(Q1_init - Q0_init)
+
+## Targeted estimate
+Q1_star <- tmle_fit$Qstar[, "Q1W"]
+Q0_star <- tmle_fit$Qstar[, "Q0W"]
+psi_targeted <- tmle_fit$estimates$ATE$psi
+
+cat("Plug-in estimate:", round(psi_plugin, 4), "\n")
+cat("Targeted estimate:", round(psi_targeted, 4), "\n")
+cat("Difference (targeting correction):",
+    round(psi_targeted - psi_plugin, 4), "\n")
+cat("Relative correction:",
+    round(abs(psi_targeted - psi_plugin) / abs(psi_targeted) * 100, 1), "%\n")
+
+## Fluctuation parameter
+cat("\nFluctuation epsilon:",
+    round(tmle_fit$epsilon, 6), "\n")
+```
+
+Standard TMLE performs a single targeting step, and iterative TMLE repeats it, refitting the fluctuation regression on the updated outcome regression from the previous iteration, until the empirical EIF equation $P_n \hat{D} = 0$ is solved to within a specified tolerance. For the ATE this changes nothing: the clever covariate depends only on the propensity score, so one logistic fluctuation already solves the EIF equation. Iteration matters for other parameters, whose clever covariate changes as the fit is updated.
+
+Collaborative TMLE (C-TMLE) builds the propensity score model step by step, adding a covariate only when it improves the targeted estimate, and so balances bias reduction against variance (@sec-c-tmle). It is especially relevant under positivity violations, because it can leave out covariates that mainly inflate the clever covariate without removing much confounding. Its diagnostics include the sequence of selected targeting steps, the cross-validated risk at each step, and the comparison with standard TMLE. When C-TMLE and standard TMLE produce substantially different estimates, standard TMLE may be pulled by observations in low-support regions, and the adaptive approach may serve better.
+
+### Failure modes of AIPW versus TMLE
+
+AIPW and TMLE are both doubly robust estimators that target the same statistical estimand, but they differ in important ways that affect their diagnostic profiles and failure modes. @sec-doubly-robust-tmle sets out the differences.
+
+AIPW adds a single correction term to the plug-in estimate. For bounded outcomes (probabilities, say), AIPW can land outside the parameter space $[0, 1]$, because nothing constrains the correction term. That boundary violation is itself a diagnostic: the correction term has grown large enough to overwhelm the plug-in estimate, which usually happens when extreme weights coincide with large residuals.
+
+These differences carry practical consequences for diagnostics. An AIPW estimate outside the parameter space is a definite signal of instability. Either prefer TMLE, which respects the bounds, or find the source of the instability. If AIPW and TMLE agree, the result does not depend on how the correction is applied, though both can share a bias that comes from the same nuisance estimates. If they disagree, the difference traces to the targeting procedure (TMLE solves the EIF equation by fluctuating the outcome regression, AIPW applies a single linear correction) and to the bounding behavior (TMLE constrains the outcome regression to the parameter space).
+
+```{r}
+#| eval: false
+## AIPW vs TMLE comparison
+## Uses tmle_fit and Q_model from the empirical EIF template above
+## Compute AIPW estimate manually
+Q1_hat <- predict(Q_model, newdata = transform(dat, A = 1), type = "response")
+Q0_hat <- predict(Q_model, newdata = transform(dat, A = 0), type = "response")
+ps_hat <- dat$ps
+
+aipw_obs <- dat$A/ps_hat * (dat$Y - Q1_hat) -
+            (1-dat$A)/(1-ps_hat) * (dat$Y - Q0_hat) +
+            Q1_hat - Q0_hat
+psi_aipw <- mean(aipw_obs)
+se_aipw  <- sd(aipw_obs) / sqrt(nrow(dat))
+
+cat("== AIPW vs TMLE Comparison ==\n")
+cat("AIPW estimate:", round(psi_aipw, 4),
+    " SE:", round(se_aipw, 4), "\n")
+cat("TMLE estimate:", round(tmle_fit$estimates$ATE$psi, 4),
+    " SE:", round(sqrt(tmle_fit$estimates$ATE$var.psi), 4), "\n")
+cat("Difference:", round(psi_aipw - tmle_fit$estimates$ATE$psi, 4), "\n")
+
+## Check for parameter space violations (binary outcome)
+if (all(dat$Y %in% c(0, 1))) {
+  Q1_aipw <- mean(dat$A/ps_hat * dat$Y + (1 - dat$A/ps_hat) * Q1_hat)
+  Q0_aipw <- mean((1-dat$A)/(1-ps_hat) * dat$Y +
+                    (1 - (1-dat$A)/(1-ps_hat)) * Q0_hat)
+  cat("\nAIPW E[Y(1)]:", round(Q1_aipw, 4))
+  cat("  E[Y(0)]:", round(Q0_aipw, 4), "\n")
+  if (Q1_aipw < 0 | Q1_aipw > 1 | Q0_aipw < 0 | Q0_aipw > 1) {
+    cat("WARNING: AIPW counterfactual means outside [0,1].\n")
+    cat("This indicates instability. Prefer TMLE.\n")
+  }
+}
+```
+
+Double robustness can also mask instability, in a failure mode that AIPW and TMLE share. It arises when both nuisance functions are moderately misspecified and their errors partly cancel. The point estimate then looks reasonable while the confidence intervals have the wrong coverage. This is hard to catch from the data alone, because the usual diagnostics (EIF mean near zero, reasonable variance) can all look fine. The most effective check is a simulation study using a data-generating process calibrated to the observed data: if the simulated coverage falls substantially below nominal, double robustness is not protecting the analysis at this sample size.
+
+Masked instability shows up in a second way when the EIF variance is dominated by a small number of observations. The point estimate may be stable, since the mean of the EIF is constrained near zero, yet the variance estimate can be unreliable. Confidence intervals then run too narrow if the rare observations that would carry large EIF values are missing from this sample, or too wide if more of them turn up than usual. The variance decomposition diagnostics in @sec-variance-decomposition are built to catch this pattern.
+
+---
+
+## Estimator performance diagnostics {#sec-performance-detail}
+
+Diagnostics for the identification assumptions (@sec-identifiability), for the nuisance function estimates (@sec-nuisance), and for the influence function structure (@sec-eif) all leave one question open. Given the fitted nuisance functions and the chosen procedure, how reliable is the resulting causal estimate? Estimator performance diagnostics ask whether the finite-sample behavior matches the asymptotic theory, whether the variance estimates and confidence intervals can be trusted, and whether alternative estimation strategies would tell a different story.
+
+### Finite-sample bias and Monte Carlo diagnostics
+
+The asymptotic theory for TMLE and AIPW guarantees $\sqrt{n}$-consistency and asymptotic normality under conditions on the nuisance function estimation rates. In finite samples, those guarantees may not hold. The most direct way to check finite-sample performance is Monte Carlo simulation: define a data-generating process (DGP), draw many samples, apply the estimation procedure to each, and compute summary statistics that characterize the estimator's behavior.
+
+Four summary statistics carry most of the diagnostic information in such a simulation.
+
+The bias, $\text{Bias} = E[\hat{\psi}] - \psi_0$, is estimated by the mean of the estimates across simulations minus the true parameter value. Nonzero bias indicates that the estimator is not centered on the truth in finite samples, either because the nuisance functions are insufficiently well-estimated or because the sample size is too small for the asymptotic bias correction to be effective.
+
+The root mean squared error (RMSE) is $\sqrt{E[(\hat{\psi} - \psi_0)^2]}$, which combines bias and variance into a single measure of estimation accuracy.
+
+The empirical coverage is the fraction of simulated confidence intervals that contain the true parameter value. Nominal 95\% coverage should land near 0.95. Coverage below nominal means the intervals miss the truth too often, because the estimator is biased, the variance is underestimated, or the estimator's sampling distribution departs from normality.
+
+The average confidence interval width, the mean width across simulations, becomes a diagnostic for variance estimation once it is held up against the empirical standard deviation of the estimates. If the average width is substantially narrower than $2 \times 1.96 \times \text{SD}(\hat{\psi})$, the variance is underestimated.
+
+```{r}
+#| eval: false
+## Monte Carlo simulation for TMLE performance diagnostics
+run_simulation <- function(n, B = 500, true_ATE = 0.5) {
+  results <- data.frame(
+    ATE = numeric(B),
+    SE = numeric(B),
+    CI_lower = numeric(B),
+    CI_upper = numeric(B),
+    covers = logical(B)
+  )
+
+  for (b in 1:B) {
+    ## Generate data from known DGP
+    W1 <- rnorm(n)
+    W2 <- rbinom(n, 1, 0.3)
+    A  <- rbinom(n, 1, plogis(-0.5 + 0.4 * W1 + 1.5 * W2))
+    Y  <- true_ATE * A + 0.8 * W1 - 0.3 * W2 + rnorm(n, sd = 0.5)
+    W  <- data.frame(W1 = W1, W2 = W2)
+
+    fit <- tmle::tmle(Y = Y, A = A, W = W,
+                      Q.SL.library = "SL.glm",
+                      g.SL.library = "SL.glm")
+
+    results$ATE[b]      <- fit$estimates$ATE$psi
+    results$SE[b]       <- sqrt(fit$estimates$ATE$var.psi)
+    results$CI_lower[b] <- fit$estimates$ATE$CI[1]
+    results$CI_upper[b] <- fit$estimates$ATE$CI[2]
+    results$covers[b]   <- (fit$estimates$ATE$CI[1] <= true_ATE) &
+                           (fit$estimates$ATE$CI[2] >= true_ATE)
+  }
+
+  cat("== Monte Carlo Simulation Results ==\n")
+  cat("Sample size:", n, " | Simulations:", B, "\n")
+  cat("True ATE:", true_ATE, "\n\n")
+  cat("Bias:", round(mean(results$ATE) - true_ATE, 4), "\n")
+  cat("Empirical SD:", round(sd(results$ATE), 4), "\n")
+  cat("Mean estimated SE:", round(mean(results$SE), 4), "\n")
+  cat("SE ratio (mean SE / empirical SD):",
+      round(mean(results$SE) / sd(results$ATE), 3), "\n")
+  cat("RMSE:", round(sqrt(mean((results$ATE - true_ATE)^2)), 4), "\n")
+  cat("Coverage:", round(mean(results$covers), 3), "\n")
+  cat("Mean CI width:", round(mean(results$CI_upper - results$CI_lower), 4), "\n")
+
+  invisible(results)
+}
+
+## Run at different sample sizes to assess finite-sample behavior
+## sim_200 <- run_simulation(n = 200)
+## sim_500 <- run_simulation(n = 500)
+## sim_1000 <- run_simulation(n = 1000)
+```
+
+The design of the simulation DGP matters as much as the summary statistics. Build DGPs that stress-test the specific features of the problem at hand instead of reaching for generic simulations. Four kinds of stress test are worth building in.
+
+A near-positivity test sets the treatment mechanism to produce propensity scores near the boundaries (e.g., $P(A=1 \mid W) \in [0.02, 0.98]$), then asks how much the bias, RMSE, and coverage degrade relative to a well-separated DGP.
+
+A misspecification test fits the outcome regression with a simpler model (e.g., main-terms logistic regression) when the true outcome surface includes interactions or nonlinearities, then asks whether the double robustness of TMLE and AIPW compensates for the misspecification.
+
+For binary outcomes with low event rates, the effective information about the treatment effect is limited, and the normal approximation may be poor. Simulations with event rates of 1\% to 5\% can reveal whether the confidence intervals have adequate coverage.
+
+Sample sizes below 200 are especially hard on semiparametric estimators that rely on cross-fitting, because the training folds may be too small for the nuisance function estimators to perform well. Simulations at $n = 50, 100, 200$ can locate the minimum sample size at which the estimator is reliable.
+
+### Bootstrap diagnostics {#sec-bootstrap}
+
+The nonparametric bootstrap gives an independent read on the estimator's variability, one you can hold up against the influence-function-based variance estimate. For each bootstrap replicate $b = 1, \ldots, B$, draw a sample of size $n$ with replacement from the original data, apply the full estimation procedure (nuisance function estimation included), and record the resulting causal estimate $\hat{\psi}^{(b)}$. The bootstrap standard error is the standard deviation of $\hat{\psi}^{(b)}$ across replicates.
+
+The bootstrap serves three diagnostic purposes here.
+
+Comparing the bootstrap standard error with the influence-function-based standard error $\hat{\sigma}/\sqrt{n}$ checks the variance estimate. Agreement between the two provides reassurance that the influence-function-based inference is reliable. Disagreement, particularly when the bootstrap standard error is substantially larger than the influence-function-based one, suggests that the asymptotic variance is underestimated. That can happen when the influence curve distribution is heavy-tailed, when the sample size is small, or when the nuisance functions are estimated with high variability.
+
+The shape of the bootstrap distribution $\{\hat{\psi}^{(b)}\}_{b=1}^{B}$ then says whether the normal approximation is credible: it should be approximately normal if the asymptotic theory is a good guide to finite-sample behavior. A histogram or Q-Q plot of the bootstrap estimates can reveal skewness, bimodality, or heavy tails that would invalidate Wald-type confidence intervals.
+
+The bootstrap intervals themselves can be set beside the Wald-type interval. Bootstrap percentile intervals use the 2.5th and 97.5th percentiles of the bootstrap distribution, and bias-corrected and accelerated intervals adjust those percentiles for bias and skewness. When the interval types disagree, the Wald-type interval is likely unreliable. Find the source of the disagreement before choosing which interval to report (see the caveat below).
+
+```{r}
+#| eval: false
+## Bootstrap diagnostics for TMLE
+## Uses tmle_fit from the empirical EIF template above
+B_boot <- 500
+boot_estimates <- numeric(B_boot)
+
+for (b in 1:B_boot) {
+  idx <- sample(1:nrow(dat), nrow(dat), replace = TRUE)
+  dat_b <- dat[idx, ]
+
+  fit_b <- tmle::tmle(
+    Y = dat_b$Y, A = dat_b$A,
+    W = dat_b[, c("W1", "W2")],
+    Q.SL.library = "SL.glm",
+    g.SL.library = "SL.glm"
+  )
+  boot_estimates[b] <- fit_b$estimates$ATE$psi
+}
+
+## Compare bootstrap and influence-function-based inference
+IC_se <- sqrt(tmle_fit$estimates$ATE$var.psi)
+boot_se <- sd(boot_estimates)
+
+cat("== Bootstrap vs Influence Function Inference ==\n")
+cat("IF-based SE:", round(IC_se, 4), "\n")
+cat("Bootstrap SE:", round(boot_se, 4), "\n")
+cat("Ratio (boot/IF):", round(boot_se / IC_se, 3), "\n\n")
+
+## Wald interval
+psi_hat <- tmle_fit$estimates$ATE$psi
+wald_ci <- psi_hat + c(-1, 1) * 1.96 * IC_se
+
+## Bootstrap percentile interval
+boot_pctile_ci <- quantile(boot_estimates, c(0.025, 0.975))
+
+cat("Wald CI:", round(wald_ci, 4), "\n")
+cat("Boot percentile CI:", round(boot_pctile_ci, 4), "\n")
+cat("Width ratio (boot/Wald):",
+    round(diff(boot_pctile_ci) / diff(wald_ci), 3), "\n\n")
+
+## Normality of bootstrap distribution
+sw_test <- shapiro.test(boot_estimates)
+cat("Shapiro-Wilk test for normality of bootstrap dist:\n")
+cat("  W =", round(sw_test$statistic, 4),
+    "  p =", round(sw_test$p.value, 4), "\n")
+cat("  Skewness:", round(moments::skewness(boot_estimates), 3), "\n")
+cat("  Kurtosis:", round(moments::kurtosis(boot_estimates), 3),
+    "(normal = 3)\n")
+```
+
+One caveat about bootstrap diagnostics for TMLE and AIPW: the bootstrap may not be asymptotically valid for these estimators when highly adaptive machine learning methods estimate the nuisance functions. Its validity requires the nuisance estimator to behave smoothly enough as a function of the data, which can fail for tree-based methods and other discontinuous learners. So the bootstrap works best as a diagnostic tool, checking the plausibility of influence-function-based inference, rather than as the primary inference method. When the two approaches agree, the influence-function-based inference is likely reliable. When they disagree, investigate the source instead of defaulting to the bootstrap.
+
+### Influence curve stability
+
+The Wald-type confidence interval for TMLE and AIPW rests on the central limit theorem applied to the estimated influence curve: $\sqrt{n}(\hat{\psi} - \psi_0) \approx n^{-1/2}\sum_{i=1}^{n} \hat{D}(O_i) \xrightarrow{d} N(0, \sigma^2)$. The approximation holds when the influence curve distribution is well-behaved: finite variance and a Lindeberg-type condition (roughly, that no small group of observations dominates the sum). In practice it can fail when that distribution is heavy-tailed, highly skewed, or carries outliers that dominate the sum.
+
+The individual values $\hat{D}(O_i)$ do not need to be normally distributed, and with a binary outcome they are far from it. What the interval needs is that their mean is close to normal. In finite samples that fails mainly when a few observations carry very large values, so the checks below look at the tails of the influence curve and at the distribution of the estimate itself.
+
+Three diagnostics describe those tails.
+
+A normal Q-Q plot of the estimated influence curve values $\{\hat{D}(O_i)\}_{i=1}^{n}$ shows the tails. Curvature or steps in the body of the plot, which a binary outcome produces, do not threaten the interval. Points that leave the line far out at either end do, because they mark the few observations that exert disproportionate influence on the estimator.
+
+The skewness and kurtosis of the influence curve values put numbers on the same features. For a normal distribution the skewness is 0 and the (raw) kurtosis is 3, which is the scale `moments::kurtosis` reports in the code below. These numbers describe single observations, while the interval depends on the mean of $n$ of them. The skewness of a mean is the skewness of the individual values divided by $\sqrt{n}$, and its excess kurtosis (kurtosis minus 3) is theirs divided by $n$. The same skewness therefore matters far less at $n = 2{,}000$ than at $n = 50$, and the code prints the skewness of the mean beside that of the values.
+
+The tail count compares the number of values more than 2, 3, 4 and 5 standard deviations from zero with the number a normal distribution would put there. An excess in the far tails, read together with the variance decomposition of @sec-variance-decomposition, shows whether a few observations dominate. For the normal approximation itself, look at the distribution of the estimate instead of the individual values, which is what the bootstrap of @sec-bootstrap shows.
+
+```{r}
+#| eval: false
+## Influence curve stability diagnostics
+## Uses tmle_fit from the empirical EIF template above
+IC <- tmle_fit$estimates$IC$IC.ATE
+n <- length(IC)
+
+cat("== Influence Curve Distribution ==\n")
+cat("Mean:", round(mean(IC), 6), "\n")
+cat("SD:", round(sd(IC), 4), "\n")
+cat("Skewness of the values:", round(moments::skewness(IC), 3), "\n")
+cat("Skewness of their mean:", round(moments::skewness(IC) / sqrt(n), 4), "\n")
+cat("Kurtosis:", round(moments::kurtosis(IC), 3), "(normal = 3)\n")
+cat("Min:", round(min(IC), 3), "  Max:", round(max(IC), 3), "\n")
+
+## Q-Q plot: read the tails
+qqnorm(IC, main = "Normal Q-Q Plot of Influence Curve")
+qqline(IC, col = "red")
+
+## Tail contribution
+cat("\nTail weight:\n")
+for (k in c(2, 3, 4, 5)) {
+  n_extreme <- sum(abs(IC) > k * sd(IC))
+  expected_normal <- round(n * 2 * pnorm(-k), 1)
+  cat(sprintf("  |IC| > %d*SD: %d observed vs %.1f expected under normality\n",
+              k, n_extreme, expected_normal))
+}
+```
+
+When a few observations dominate the influence curve, several options remain. The bootstrap (@sec-bootstrap) shows whether the sampling distribution of the estimate is close to normal, which is what the Wald interval needs, and with adaptive learners it is a check on that interval (see the caveat there). Small-sample corrections (@sec-small-sample) can sharpen Wald-type intervals. And when a small number of extreme observations tied to near-positivity violations drive the problem, truncation or estimand redefinition (@sec-adaptation) can address the root cause.
+
+### Small-sample corrections {#sec-small-sample}
+
+When the sample size is small relative to the complexity of the estimation problem, three corrections can improve the finite-sample performance of TMLE and AIPW.
+
+Cross-validated TMLE (CV-TMLE) removes a subtle form of overfitting in the standard procedure, and @sec-cv-tmle explains how. The diagnostic question is whether CV-TMLE and standard TMLE produce substantially different results. When they do, standard TMLE is probably picking up overfitting, and the CV-TMLE estimate should be preferred.
+
+```{r}
+#| eval: false
+## CV-TMLE vs standard TMLE comparison
+## Standard TMLE
+fit_standard <- tmle::tmle(
+  Y = dat$Y, A = dat$A,
+  W = dat[, c("W1", "W2")],
+  Q.SL.library = c("SL.glm", "SL.glmnet", "SL.ranger"),
+  g.SL.library = c("SL.glm", "SL.glmnet", "SL.ranger")
+)
+
+## CV-TMLE (if available via drtmle or tmle3)
+if (requireNamespace("drtmle", quietly = TRUE)) {
+  fit_cvtmle <- drtmle::drtmle(
+    Y = dat$Y, A = dat$A,
+    W = dat[, c("W1", "W2")],
+    SL_Q = c("SL.glm", "SL.glmnet", "SL.ranger"),
+    SL_g = c("SL.glm", "SL.glmnet", "SL.ranger"),
+    cvFolds = 10
+  )
+
+  cat("== CV-TMLE vs Standard TMLE ==\n")
+  cat("Standard TMLE:", round(fit_standard$estimates$ATE$psi, 4), "\n")
+  cat("CV-TMLE:", round(fit_cvtmle$drtmle$ATE$est, 4), "\n")
+  cat("Difference:", round(fit_standard$estimates$ATE$psi -
+                            fit_cvtmle$drtmle$ATE$est, 4), "\n")
+}
+```
+
+Corrections to the variance estimate address a separate problem. The standard influence-function-based variance estimator $\hat{\sigma}^2/n$ can run anticonservative in small samples, because it ignores the variability in the nuisance function estimates. The simplest correction is the degrees-of-freedom correction $\hat{\sigma}^2 / (n - p)$, where $p$ is the number of parameters estimated in the nuisance functions, though $p$ is hard to define for nonparametric estimators. A more principled route is doubly robust inference, which keeps the confidence interval valid when only one of $g$ and $\bar{Q}$ is estimated consistently. The `drtmle` package implements it.
+
+Higher-order TMLE extends the standard version by solving not only the first-order EIF equation but higher-order estimating equations that add further bias correction. This can improve coverage in moderate samples where the first-order correction falls short. Implementing it is more involved than standard TMLE, and it is currently available only in specialized software.
+
+The diagnostic question for every small-sample correction is whether it makes a meaningful difference. If the corrected and uncorrected estimates agree, the sample size is likely adequate for the standard approach. If they disagree, prefer the corrected estimate and report the disagreement as evidence that the sample size is marginal for the intended analysis.
+
+### Comparative diagnostics across estimators
+
+The template below runs TMLE, AIPW, inverse probability of treatment weighting (IPTW), and g-computation on the same data and reports the range of the four estimates. @sec-performance explains how to read their agreement and disagreement.
+
+```{r}
+#| eval: false
+## Comparative estimator diagnostics
+## Uses Q_model from the empirical EIF template above
+cat("== Multi-Estimator Comparison ==\n\n")
+
+## 1. TMLE
+fit_tmle <- tmle::tmle(
+  Y = dat$Y, A = dat$A, W = dat[, c("W1", "W2")],
+  Q.SL.library = c("SL.glm", "SL.ranger"),
+  g.SL.library = c("SL.glm", "SL.ranger")
+)
+cat("TMLE:       ATE =", round(fit_tmle$estimates$ATE$psi, 4),
+    " SE =", round(sqrt(fit_tmle$estimates$ATE$var.psi), 4),
+    " 95% CI:", round(fit_tmle$estimates$ATE$CI, 4), "\n")
+
+## 2. AIPW (one-step)
+Q1 <- predict(Q_model, newdata = transform(dat, A = 1), type = "response")
+Q0 <- predict(Q_model, newdata = transform(dat, A = 0), type = "response")
+ps <- dat$ps
+eif_vals <- dat$A/ps * (dat$Y - Q1) - (1-dat$A)/(1-ps) * (dat$Y - Q0) +
+            Q1 - Q0
+psi_aipw <- mean(eif_vals)
+se_aipw  <- sd(eif_vals) / sqrt(nrow(dat))
+cat("AIPW:       ATE =", round(psi_aipw, 4),
+    " SE =", round(se_aipw, 4),
+    " 95% CI:", round(psi_aipw + c(-1,1)*1.96*se_aipw, 4), "\n")
+
+## 3. IPTW (stabilized)
+sw <- ifelse(dat$A == 1,
+             mean(dat$A) / ps,
+             (1 - mean(dat$A)) / (1 - ps))
+psi_iptw <- weighted.mean(dat$Y[dat$A==1], sw[dat$A==1]) -
+            weighted.mean(dat$Y[dat$A==0], sw[dat$A==0])
+cat("IPTW (stab): ATE =", round(psi_iptw, 4), "\n")
+
+## 4. G-computation (parametric)
+Q_param <- glm(Y ~ A * (W1 + W2), data = dat)
+Q1_param <- predict(Q_param, newdata = transform(dat, A = 1))
+Q0_param <- predict(Q_param, newdata = transform(dat, A = 0))
+psi_gcomp <- mean(Q1_param - Q0_param)
+cat("G-comp:     ATE =", round(psi_gcomp, 4), "\n")
+
+## Summary
+estimates <- c(fit_tmle$estimates$ATE$psi, psi_aipw, psi_iptw, psi_gcomp)
+cat("\nRange of estimates:", round(diff(range(estimates)), 4), "\n")
+cat("Max pairwise difference:", round(max(dist(estimates)), 4), "\n")
+```
+
+::: {.callout-warning}
+## When asymptotic normality is unreliable
+
+The Wald-type confidence interval $\hat{\psi} \pm z_{1-\alpha/2} \hat{\sigma}/\sqrt{n}$ relies on the approximation $\sqrt{n}(\hat{\psi} - \psi_0) \approx N(0, \sigma^2)$. This approximation can fail in four identifiable circumstances, each with its own diagnostic indicators. Multiple testing, taken up last, is a separate problem that reaches the same intervals.
+
+Heavy-tailed influence curves slow the convergence of the normal approximation, and the Wald interval may then have poor coverage. How heavy a tail is too heavy depends on the sample size, because the excess kurtosis of a mean of $n$ values is theirs divided by $n$. The indicators are the kurtosis of the influence curve read against the sample size, the tails of a Q-Q plot, the tail weight analysis, and the shape of the bootstrap distribution of the estimate.
+
+Near-positivity violations give the influence curve a heavy right tail, from the observations with large $1/g$ terms, so the sum $n^{-1/2}\sum_i D(O_i)$ may not be well approximated by a normal distribution even for moderate $n$. Check the maximum $|H|$ or $|D|$, the effective sample size, and the proportion of observations with extreme weights.
+
+When the effective sample size (@sec-ess) is much smaller than the nominal sample size, the central limit theorem is in effect applied to a smaller sample, so more observations are needed before the approximation is accurate. The indicator is the effective sample size (ESS) ratio, read together with the agreement between influence-function-based and bootstrap standard errors.
+
+Rare outcomes, with event rates below 5\%, leave the influence curve distribution highly skewed, because most observations contribute small positive values and a few contribute large negative values, or the reverse. The event rate and the skewness of the influence curve show this.
+
+Multiple testing does not break the normal approximation at all. When the analyst estimates effects for many subgroups or time points, the chance that at least one interval misses its target grows with the number of intervals, even when each one is valid. This is a multiplicity problem, and it calls for simultaneous intervals. The relevant numbers are the count of comparisons and the agreement between nominal and empirical coverage in simulation.
+
+When any of these indicators suggests that asymptotic normality is unreliable, consider small-sample TMLE corrections (@sec-small-sample), a bootstrap interval when the nuisance models are parametric or otherwise smooth enough for the bootstrap to be valid (@sec-bootstrap), permutation tests, or, above all, a plain statement that the confidence intervals may have incorrect coverage.
+:::
+
+---
+
+## Longitudinal and dynamic regime diagnostics {#sec-longitudinal-detail}
+
+Longitudinal causal inference, the effect of a time-varying treatment strategy on an outcome measured at the end of follow-up, brings diagnostic challenges that go qualitatively beyond the point-treatment case. The data structure involves repeated measurements of covariates $L_t$, treatments $A_t$, and possibly intermediate outcomes, at time points $t = 0, 1, \ldots, T$, with a final outcome $Y$ measured at time $T+1$ or at the end of follow-up. The identification assumptions (exchangeability, positivity, consistency) must hold at every time point, and the estimation procedures, longitudinal TMLE (L-TMLE), longitudinal IPTW, and g-computation, must perform adequately at each step. So diagnostics apply at each time point individually and then aggregate across the whole time horizon.
+
+### Time-specific positivity diagnostics
+
+Positivity in longitudinal settings requires that at each time $t$, conditional on the observed history $\bar{H}_t = (\bar{L}_t, \bar{A}_{t-1})$, every treatment level has positive probability: $P(A_t = a_t \mid \bar{H}_t) > 0$ for all $a_t$ in the support of $A_t$ and all $\bar{H}_t$ in the support of $\bar{H}_t$. For one specific regime, positivity is needed only for the treatment that regime assigns, among people whose history so far follows it. Unlike the point-treatment case, the conditioning set grows with time: at each later time point the propensity score model conditions on a richer history, so positivity violations grow more likely as the number of time points climbs.
+
+Examine the distribution of estimated time-specific propensity scores $\hat{g}_t(A_t \mid \bar{H}_t)$ at each time point separately. This shows which time points are most problematic for positivity and whether the violations worsen over time, as they commonly do in observational longitudinal data, where the remaining population becomes increasingly selected.
+
+```{r}
+#| eval: false
+## Time-specific positivity diagnostics for longitudinal data
+## Input you supply: dat_long, in long format with columns id, time, L1, L2,
+## A and Y, and the lagged columns A_lag1 and L1_lag1
+time_points <- sort(unique(dat_long$time))
+
+ps_summary <- data.frame(
+  time = time_points,
+  n_obs = NA_integer_,
+  mean_ps = NA_real_,
+  min_ps = NA_real_,
+  pct_below_005 = NA_real_,
+  pct_above_095 = NA_real_,
+  ess_ratio = NA_real_
+)
+
+for (t_idx in seq_along(time_points)) {
+  t <- time_points[t_idx]
+  dat_t <- dat_long[dat_long$time == t, ]
+
+  ## Fit time-specific propensity score model
+  ## conditioning on history up to time t
+  if (t == 0) {
+    ps_mod_t <- glm(A ~ L1 + L2, data = dat_t, family = binomial)
+  } else {
+    ps_mod_t <- glm(A ~ L1 + L2 + A_lag1 + L1_lag1,
+                     data = dat_t, family = binomial)
+  }
+  ps_t <- predict(ps_mod_t, type = "response")
+
+  wt_t <- ifelse(dat_t$A == 1, 1/ps_t, 1/(1 - ps_t))
+  ess_t <- sum(wt_t)^2 / sum(wt_t^2)
+
+  ps_summary$n_obs[t_idx]        <- nrow(dat_t)
+  ps_summary$mean_ps[t_idx]      <- round(mean(ps_t), 3)
+  ps_summary$min_ps[t_idx]       <- round(min(ps_t), 4)
+  ps_summary$pct_below_005[t_idx] <- round(100 * mean(ps_t < 0.05), 1)
+  ps_summary$pct_above_095[t_idx] <- round(100 * mean(ps_t > 0.95), 1)
+  ps_summary$ess_ratio[t_idx]    <- round(ess_t / nrow(dat_t), 3)
+}
+
+cat("== Time-Specific Positivity Diagnostics ==\n")
+print(ps_summary, row.names = FALSE)
+```
+
+A common pattern in longitudinal observational data is mild positivity violations at early time points that grow severe later on. One reason is that treatment history $\bar{A}_{t-1}$ becomes an ever stronger predictor of current treatment $A_t$ as $t$ increases: individuals who have been on treatment for several consecutive periods are very likely to continue, and vice versa. That threatens only regimes that ask people to switch. A strong tendency to stay on treatment is no violation for "always treat", because positivity is needed only among people still following the regime. Identify the time point at which the violations become problematic, and weigh whether to restrict the analysis to a shorter horizon or to switch to an alternative estimand such as a modified treatment policy.
+
+### Cumulative weight diagnostics {#sec-cumulative-weights}
+
+In longitudinal IPTW, each individual's weight is the product of time-specific inverse probability weights across all time points:
+
+$$
+w_i = \prod_{t=0}^{T} \frac{1}{g_t(A_{i,t} \mid \bar{H}_{i,t})}
+$$
+
+The multiplicative structure of cumulative weights has a direct consequence: even moderate variability in the time-specific weights can blow up into extreme cumulative weights. If the per-period weights have a coefficient of variation of $c$, the cumulative weight over $T$ periods has a coefficient of variation that grows roughly exponentially in $T$. A longitudinal study with 10 time points and modest per-period variability can therefore produce cumulative weights that range over several orders of magnitude, with a few individuals carrying weights thousands of times larger than the average.
+
+```{r}
+#| eval: false
+## Cumulative weight diagnostics for longitudinal IPTW
+## Assume weights have been computed for each individual at each time point
+## and stored in a matrix: rows = individuals, columns = time points
+## wt_matrix[i, t] = 1 / g_t(A_{i,t} | H_{i,t})
+
+## Cumulative weights
+cum_wt <- apply(wt_matrix, 1, prod)
+
+cat("== Cumulative Weight Diagnostics ==\n")
+cat("Number of time points:", ncol(wt_matrix), "\n")
+cat("Number of individuals:", nrow(wt_matrix), "\n\n")
+
+cat("Per-period weight summary (averaged across time):\n")
+per_period_stats <- apply(wt_matrix, 2, function(w) {
+  c(mean = mean(w), sd = sd(w), max = max(w), cv = sd(w)/mean(w))
+})
+cat("  Mean CV across periods:",
+    round(mean(per_period_stats["cv", ]), 3), "\n")
+cat("  Max per-period weight:",
+    round(max(per_period_stats["max", ]), 1), "\n\n")
+
+cat("Cumulative weight summary:\n")
+cat("  Mean:", round(mean(cum_wt), 2), "\n")
+cat("  SD:", round(sd(cum_wt), 2), "\n")
+cat("  Median:", round(median(cum_wt), 2), "\n")
+cat("  Max:", round(max(cum_wt), 1), "\n")
+cat("  CV:", round(sd(cum_wt)/mean(cum_wt), 2), "\n")
+
+## Effective sample size under cumulative weighting
+ess_cum <- sum(cum_wt)^2 / sum(cum_wt^2)
+cat("  ESS:", round(ess_cum, 1), "out of", nrow(wt_matrix), "\n")
+cat("  ESS ratio:", round(ess_cum / nrow(wt_matrix), 3), "\n\n")
+
+## Weight concentration
+cum_wt_sorted <- sort(cum_wt, decreasing = TRUE)
+n_ind <- length(cum_wt)
+for (pct in c(0.01, 0.05, 0.10)) {
+  top_n <- ceiling(pct * n_ind)
+  top_share <- sum(cum_wt_sorted[1:top_n]) / sum(cum_wt)
+  cat(sprintf("  Top %.0f%% of individuals: %.1f%% of total weight\n",
+              pct * 100, top_share * 100))
+}
+```
+
+When cumulative weights are extreme, find out where the extremity comes from. A single problematic time point may be fixed by a better propensity score model at that point. Moderate weights accumulating across many time points are a structural feature of the longitudinal design, and dealing with them may require a change in estimand. Plotting the time-specific contribution to the cumulative weight, say the log-weight at each time point for the individuals with the most extreme cumulative weights, shows the source.
+
+### Stabilized weight diagnostics
+
+Stabilized weights put a marginal probability in the numerator of the IPTW weights, cutting variance without introducing bias (under correct model specification). For longitudinal IPTW, the stabilized weights are:
+
+$$
+\text{sw}_i = \prod_{t=0}^{T} \frac{P(A_{i,t} \mid \bar{A}_{i,t-1})}{P(A_{i,t} \mid \bar{A}_{i,t-1}, \bar{L}_{i,t})}
+$$
+
+The numerator model conditions only on treatment history, while the denominator model conditions on both treatment and covariate history. Two diagnostic properties of stabilized weights follow from this structure.
+
+The mean of the stabilized weights across individuals should be approximately 1 when both the numerator and the denominator models are correctly specified. Departure from 1 points to the denominator model or to near-positivity violations, not to the numerator: when the denominator model is correct and positivity holds, the expected mean is 1 whatever numerator model is used.
+
+The variance of the stabilized weights should be substantially smaller than the variance of the unstabilized weights. If the ratio of stabilized to unstabilized weight variance is close to 1, the numerator model is not providing meaningful stabilization. The numerator model may be too simple (it may leave out treatment history, for example), or the confounders in the denominator may not be strong predictors of treatment once treatment history is accounted for.
+
+```{r}
+#| eval: false
+## Stabilized weight diagnostics
+## Inputs: cum_wt from the template above, and stab_wt, each individual's
+## stabilized weight from the formula above, which you compute
+cat("== Stabilized vs Unstabilized Weights ==\n")
+cat("Unstabilized: mean =", round(mean(cum_wt), 3),
+    " SD =", round(sd(cum_wt), 3),
+    " max =", round(max(cum_wt), 1), "\n")
+cat("Stabilized:   mean =", round(mean(stab_wt), 3),
+    " SD =", round(sd(stab_wt), 3),
+    " max =", round(max(stab_wt), 1), "\n")
+cat("\nVariance ratio (stab/unstab):",
+    round(var(stab_wt) / var(cum_wt), 3), "\n")
+cat("Stabilized weight mean (should be ~1):",
+    round(mean(stab_wt), 4), "\n")
+cat("ESS unstabilized:", round(sum(cum_wt)^2/sum(cum_wt^2), 1), "\n")
+cat("ESS stabilized:",   round(sum(stab_wt)^2/sum(stab_wt^2), 1), "\n")
+```
+
+Plot the distribution of the stabilized weights on a log scale, so that the full range is visible, and examine it for extreme values. A well-behaved stabilized weight distribution is roughly symmetric on the log scale and concentrated near 1. Long tails or multimodality suggest problematic subgroups where the treatment mechanism is poorly modeled.
+
+### Sequential double robustness in L-TMLE
+
+L-TMLE extends the TMLE framework to time-varying treatments by applying the targeting step sequentially, working backward from the final time point to the first. At each time point $t$, L-TMLE targets the conditional mean of a pseudo-outcome that folds in the targeted estimates from all subsequent time points. Standard L-TMLE (the `ltmle` package) is consistent if, for some time $t$, the treatment mechanisms up to $t$ and the outcome regressions after $t$ are consistently estimated. A stronger property, sequential double robustness, holds when the estimator stays consistent as long as, at each time point, either the outcome regression or the treatment mechanism is consistently estimated. That property belongs to sequentially doubly robust estimators such as `lmtp_sdr()` [@diaz2021lmtp], not to standard L-TMLE.
+
+Diagnostics for L-TMLE must therefore be applied at each time point in the sequential procedure. Three of them matter at every time point $t$.
+
+The magnitude of the fluctuation parameter $\epsilon_t$ at each time point indicates how much bias correction the targeting step is performing there. A pattern of increasing $|\epsilon_t|$ at later time points suggests that the initial outcome regression is becoming less accurate as the prediction horizon grows, which is expected but should be monitored.
+
+The L-TMLE influence curve can be decomposed into time-specific components. Large contributions from a specific time point indicate that the estimate is particularly sensitive to the nuisance function estimates at that time point.
+
+Examine, at each time point, the residuals from the outcome regression, $\tilde{Y}_t - \hat{\bar{Q}}_t(\bar{A}_t, \bar{L}_t)$, where $\tilde{Y}_t$ is the pseudo-outcome constructed from the targeted estimates at subsequent time points. Systematic patterns in these residuals indicate model misspecification at time $t$.
+
+```{r}
+#| eval: false
+#| code-fold: true
+## LTMLE diagnostics (using the ltmle package)
+## Input you supply: dat_wide, one row per individual, with baseline covariates,
+## then the L_t and A_t columns in time order, then the outcome Y
+if (requireNamespace("ltmle", quietly = TRUE)) {
+  library(ltmle)
+
+  n_time <- length(grep("^A_", names(dat_wide)))  ## number of treatment time points
+
+  ## Fit LTMLE
+  ltmle_fit <- ltmle(
+    data = dat_wide,
+    Anodes = grep("^A_", names(dat_wide), value = TRUE),
+    Lnodes = grep("^L_", names(dat_wide), value = TRUE),
+    Ynodes = "Y",
+    abar = list(treatment = rep(1, n_time), control = rep(0, n_time)),
+    SL.library = c("SL.glm", "SL.glmnet", "SL.ranger"),
+    estimate.time = FALSE
+  )
+
+  cat("== LTMLE Results ==\n")
+  print(summary(ltmle_fit))
+
+  ## Extract and examine cumulative g
+  ## The ltmle package provides diagnostic summaries
+  cat("\n== LTMLE Cumulative g Diagnostics ==\n")
+  cum_g <- ltmle_fit$cum.g
+  if (!is.null(cum_g)) {
+    cat("Min cumulative g:", round(min(cum_g), 6), "\n")
+    cat("Mean cumulative g:", round(mean(cum_g), 4), "\n")
+    cat("Observations with cum_g < 0.01:", sum(cum_g < 0.01), "\n")
+  }
+}
+```
+
+One practical wrinkle in L-TMLE diagnostics is that the sequential procedure lets errors propagate: a poor outcome regression at time $t$ produces biased pseudo-outcomes at time $t-1$, which then distort the targeting step at $t-1$. This propagation is not unique to L-TMLE (it afflicts every longitudinal estimator), but it makes time-point-by-time-point diagnostics essential.
+
+### Diagnostics for modified treatment policies and stochastic interventions
+
+Modified treatment policies and stochastic interventions ease many of the positivity problems that arise in longitudinal settings, by defining interventions that respect the natural support of the treatment mechanism. A modified treatment policy (MTP) defines the intervention at each time point as a function of the natural treatment value and the covariate history: $d_t(A_t, \bar{H}_t)$. For instance, $d_t(A_t, H_t) = A_t - \delta$ cuts a continuous exposure by a fixed amount $\delta$ at each time point. Because the intervention is defined relative to the observed treatment, it can be chosen to stay within the support of the treatment distribution, which sidesteps the structural positivity violations that static interventions can cause.
+
+The `lmtp` package implements estimation for MTPs and stochastic interventions in longitudinal settings. For MTPs with continuous treatments, the central nuisance quantity is the density ratio $r_t = g_t^{d}(A_t \mid H_t) / g_t(A_t \mid H_t)$, where $g_t^{d}$ is the conditional density of the shifted treatment $d_t(A_t, H_t)$. Both densities are evaluated at the observed treatment $A_t$. For the shift $d_t(A_t, H_t) = A_t - \delta$, the shifted density is $g_t^{d}(a \mid H_t) = g_t(a + \delta \mid H_t)$, so the numerator is the natural density evaluated at $A_t + \delta$. The ratio stands in for the inverse probability weight used with binary treatments. Diagnostics for MTP estimation therefore center on the quality of the density ratio estimates rather than on propensity scores and inverse probability weights.
+
+Verify first that the shifted treatment value $d_t(A_t, H_t)$ lies within the support of the observed treatment distribution at each time point. If the shift moves the treatment outside the observed range for some individuals, the estimand is not identified for those individuals, and the analysis may produce biased results.
+
+Then examine the estimated density ratios $\hat{r}_t$ for extreme values, as you would examine inverse probability weights. Extreme density ratios indicate regions where the shifted and natural treatment distributions overlap poorly, which undermines the reliability of the estimate. The effective sample size under density ratio weighting summarizes the overall weight variability.
+
+For continuous exposures, the propensity score is replaced by the conditional density $g_t(a_t \mid H_t)$, which is harder to estimate than a probability from a binary regression, particularly in the tails of the distribution. When the ratio is built from two estimated densities, assess whether the density estimates are smooth and well behaved, using kernel density plots at representative covariate values, and check how much the causal estimate moves with the bandwidth or binning parameters used to estimate them. `lmtp` estimates the ratio directly, with a classifier that separates the observed treatment values from the shifted ones, so there the corresponding check is how much the estimate moves with the learners passed to `learners_trt`.
+
+```{r}
+#| eval: false
+## MTP diagnostics with lmtp
+## Input you supply: dat_wide, one row per individual, with baseline covariates
+## W_*, one time-varying covariate L_t and one continuous treatment A_t per time
+## point (in time order), and the outcome Y
+if (requireNamespace("lmtp", quietly = TRUE)) {
+  library(lmtp)
+
+  ## Define a shift function: reduce continuous exposure by delta
+  shift_function <- function(data, trt) {
+    data[[trt]] - 0.5  ## shift exposure down by 0.5 units
+  }
+
+  ## Fit lmtp estimator
+  lmtp_fit <- lmtp_tmle(
+    data = dat_wide,
+    trt = grep("^A_", names(dat_wide), value = TRUE),
+    outcome = "Y",
+    baseline = grep("^W_", names(dat_wide), value = TRUE),
+    time_vary = as.list(grep("^L_", names(dat_wide), value = TRUE)),  ## one L per time point
+    shift = shift_function,
+    learners_trt = c("SL.glm", "SL.ranger"),
+    learners_outcome = c("SL.glm", "SL.ranger"),
+    folds = 5
+  )
+
+  cat("== MTP (lmtp) Results ==\n")
+  print(lmtp_fit)
+
+  ## Check: does the shifted value stay within observed support?
+  trt_cols <- grep("^A_", names(dat_wide), value = TRUE)
+  for (col in trt_cols) {
+    shifted <- dat_wide[[col]] - 0.5
+    obs_range <- range(dat_wide[[col]])
+    n_outside <- sum(shifted < obs_range[1] | shifted > obs_range[2])
+    cat(sprintf("  %s: %.0f obs (%.1f%%) shifted outside observed range [%.2f, %.2f]\n",
+                col, n_outside, 100 * n_outside / nrow(dat_wide),
+                obs_range[1], obs_range[2]))
+  }
+}
+```

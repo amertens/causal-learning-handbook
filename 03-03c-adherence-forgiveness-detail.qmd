@@ -1,0 +1,180 @@
+---
+subtitle: "The data-generating process, reference fits, and the forgiveness curve"
+format: html
+---
+
+# Adherence and Forgiveness: Simulation and Reference Code {#sec-adherence-detail}
+
+```{r}
+#| include: false
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 7,
+  fig.height = 4,
+  fig.align = "center"
+)
+library(tidyverse)
+```
+
+This appendix extends @sec-adherence-shift. It holds the data-generating process of the simulated cohort, reference code for the static regime, the cross-regimen risk difference and the quantile shift, and the definition of the forgiveness curve. As in that chapter, "the study" is the methods study of adherence and forgiveness whose data-generating process the simulation reproduces.
+
+
+## The data-generating process
+
+Forgiveness is defined by a counterfactual, so an estimate of it can only be checked against a truth we fixed ourselves. That is why the data here are simulated: in @sec-adherence-shift we compare the estimates with the values the simulation was built to produce.
+
+The simulation generates longitudinal data in 90-day blocks (K = 3 blocks). The data-generating process builds in treatment-confounder feedback: poor adherence worsens health (higher L), and worse health reduces future adherence. Drug assignment is confounded by baseline severity, since sicker patients are channeled toward Drug A. That confounding by indication is the study's primary scenario, and setting `kappaW = 0` recovers a randomized trial. Drug A is more forgiving at low adherence levels, encoded through a drug-by-adherence interaction in the failure hazard.
+
+The code below reproduces the study's data-generating process at its default parameters, simplified for teaching. The latent adherence residual is independent across blocks, which is the study's default `rho = 0`. We leave out the study's optional censoring, first-order autoregressive persistence, differential tolerability, and extra confounding. Confounding by indication stays in place.
+
+```{r}
+#| label: sim-dgp
+#| file: _data/simulate-adherence-cohort.R
+```
+
+The features of this data-generating process that drive @sec-adherence-shift are the confounding by indication, the feedback between adherence and health, and the drug-by-adherence interaction that encodes forgiveness.
+
+Drug assignment is confounded by indication. It depends on baseline severity through `A0 ~ Bernoulli(plogis(kappaW * W0))`, so sicker patients (higher `W0`) are more likely to start Drug A. Setting `kappaW = 0` reproduces a randomized trial in which `A0` is a coin flip independent of severity.
+
+Adherence and health then act on each other, which is treatment-confounder feedback. Poor adherence (a low proportion of days covered, PDC) at block $t-1$ worsens health ($L_t$). Worse health in turn reduces adherence in the block after $t$ (through `alphaL`) and independently increases failure risk (through `gammaL`). This is the feedback structure discussed in @sec-longitudinal-confounding.
+
+Forgiveness itself enters as a drug-by-adherence interaction. The parameter `gammaAP = -1.20` makes Drug A's penalty for poor adherence smaller than Drug B's. At high adherence the two drugs perform similarly, and at low adherence Drug A is more forgiving. This interaction is what makes the forgiveness curve differ between drugs.
+
+`lmtp`'s survival mode requires the failure indicator to stay at 1 once a patient fails, the absorbing state, and `simulate_adherence_data()` already carries it forward. `lmtp` also fits each block only on patients still at risk. The post-failure adherence and health values left in `dat` therefore never enter the fit, and the study's extra step of setting them to `NA` is not needed here.
+
+What does the cohort look like before any causal method is brought to it? The table below summarizes it by drug.
+
+```{r}
+#| label: cohort-summary
+dat |>
+  dplyr::mutate(Drug = ifelse(A0 == 1, "Drug A", "Drug B")) |>
+  dplyr::group_by(Drug) |>
+  dplyr::summarise(
+    n = dplyr::n(),
+    mean_PDC_1   = round(mean(PDC_1), 3),
+    failure_pct  = round(100 * mean(Y_final), 1),
+    .groups = "drop"
+  ) |>
+  as.data.frame()
+```
+
+Read this table as a description of the observed cohort, not as a forgiveness estimate. Taken at face value, Drug B looks like the better regimen: its patients have higher mean adherence in the first block and a lower crude failure percentage than Drug A's. That ranking is misleading. It inverts the underlying pharmacology, since Drug A is the more forgiving drug by construction (the `gammaAP = -1.20` interaction). The reason is confounding by indication. Sicker patients (higher `W0`) are channeled toward Drug A, so the Drug A row is enriched for patients who were always at higher risk. Those patients also adhere less well, partly because they are sicker and partly because Drug A itself modestly lowers adherence (`alphaA`). The two drug groups are not exchangeable, so any crude difference in adherence or failure between the rows mixes the drugs' pharmacology with the difference in who received each drug. Recovering forgiveness takes the methods developed in @sec-adherence-shift.
+
+
+## Reference fits for other regimes
+
+The study's fits of the static regime, the cross-regimen risk difference and the quantile shift are heavy to run, so the code in this section is shown but not run. It uses the node names and the learner library from the shared setup chunk of @sec-adherence-shift, and the cross-regimen fit also uses `feasible_add_rule()` from the capped additive shift there.
+
+### Static regime: a point on the forgiveness curve
+
+A static intervention sets PDC to one fixed value at every block, whatever the patient's own adherence happened to be. Written for continuous PDC, as in the chunk below, it cannot be estimated with `lmtp`. No patient's observed PDC is exactly 0.70, so the regime puts all its probability on a value that the natural adherence distribution gives zero probability. The density ratio of the two distributions does not exist, and no patient's data follow the regime. A rule that raises adherence to at least 0.70 has the same problem, because it moves every patient below 0.70 onto that one value. The static regime becomes estimable once adherence is grouped into bands, such as the low, middle and high bands that `simulate_adherence_data()` stores in the `PDC_cat_` columns, so that the treatment at each block takes a few values that each occur in the data. The chunk also fits Drug A's patients only, so even a banded version would estimate the risk for those patients, who are sicker than the cohort as a whole. That risk differs from $r_1(a)$, the point on the forgiveness curve defined below.
+
+```{r}
+#| label: lmtp-static
+#| eval: false
+# Static intervention: set adherence to a fixed value at every block.
+make_static_pdc_shift <- function(pdc_value) {
+  force(pdc_value)
+  function(data, trt) rep(pdc_value, nrow(data))   # ignore observed value; set to target
+}
+
+# Drug A's patients with adherence set to exactly 0.70 at every block. Not a
+# valid fit: a single value of continuous PDC has no density ratio (see text).
+fit_static_A <- lmtp_tmle(
+  data = subset(dat, A0 == 1), trt = trt, outcome = outcome,
+  baseline = "W0", time_vary = tv,
+  shift = make_static_pdc_shift(0.70),
+  mtp = TRUE, outcome_type = "survival",        # lmtp runs, but the density ratio it needs does not exist
+  learners_trt = learners, learners_outcome = learners, folds = 5)
+# risk = 1 - tidy(fit_static_A)$estimate[1]
+```
+
+A banded static regime gives the risk for one band of adherence, so it traces the forgiveness curve only coarsely, and the support counts in @sec-adherence-shift show that the extreme bands rest on little data.
+
+### Cross-regimen risk difference: the forgiveness estimand
+
+The study's main quantity is a cross-regimen risk difference. It comes from a *joint* intervention that sets the drug and applies the adherence regime at once. The code below prepends `A0` as the first treatment node and uses the single absorbing binomial outcome `Y_final`, so the estimate is the failure risk directly. It also fits both drug arms on the *same* patients, so their influence functions align before they are contrasted.
+
+```{r}
+#| label: lmtp-rd
+#| eval: false
+# One arm: set A0 = target_drug for everyone AND apply the adherence regime.
+fit_joint_arm <- function(data, target_drug, delta = 0.05, cap = 0.95, K = 3) {
+  pdc_nodes <- paste0("PDC_", 1:K)
+  shift_fn <- function(d, trt) {
+    if (trt == "A0") return(rep(as.integer(target_drug), nrow(d)))  # set the drug
+    a <- d[[trt]]; o <- feasible_add_rule(a, delta, cap); o[is.na(a)] <- NA_real_; o
+  }
+  lmtp_tmle(
+    data = data, trt = c("A0", pdc_nodes), outcome = "Y_final",
+    baseline = NULL,
+    time_vary = c(list("W0"), lapply(1:K, function(t) paste0("L_", t))),
+    shift = shift_fn, mtp = TRUE, outcome_type = "binomial",
+    learners_trt = learners, learners_outcome = learners, folds = 5)
+}
+fit_A <- fit_joint_arm(dat, target_drug = 1)   # Drug A under the regime
+fit_B <- fit_joint_arm(dat, target_drug = 0)   # Drug B under the regime
+
+# Cross-regimen forgiveness RD (Drug A - Drug B under the same adherence regime).
+# type = "additive" gives the RD; type = "rr" gives the risk ratio.
+lmtp_contrast(fit_A, ref = fit_B, type = "additive")
+```
+
+This cross-regimen risk difference is the forgiveness estimand. It asks how much the failure risk differs between drugs when both arms are held to the same adherence regime, so the adherence rule is fixed and only the drug changes. The shift-versus-natural contrast within a single arm, `lmtp_contrast(fit_shift, ref = fit_natural, type = "additive")`, does the opposite: it leaves the drug as observed and changes the adherence rule, which answers the policy question "what would a universal 5 percentage point adherence program achieve?". A static-regime risk difference would swap the arm's adherence rule for a static one, which needs adherence in bands, for the reason given under the static regime above.
+
+### Quantile shift intervention
+
+The quantile shift maps each Drug B patient's PDC to the matching quantile of Drug A's PDC, block by block, so a patient at the 30th percentile of Drug B's adherence moves to the 30th percentile of Drug A's. Like the capped additive shift, this rule is defined relative to the patient's own natural value of adherence, here through that patient's rank within their own drug's distribution.
+
+```{r}
+#| label: lmtp-quantile
+#| eval: false
+# Map each from_drug patient's PDC to the matching quantile of to_drug's PDC, per block.
+make_quantile_match_shift <- function(df, from_drug, to_drug, K = 3) {
+  ecdf_from <- vector("list", K); vals_to <- vector("list", K)
+  for (t in 1:K) {
+    col <- paste0("PDC_", t)
+    ecdf_from[[t]] <- ecdf(df[[col]][df$A0 == from_drug])
+    vals_to[[t]]   <- sort(df[[col]][df$A0 == to_drug])
+  }
+  trt_nodes <- paste0("PDC_", 1:K)
+  function(data, trt) {
+    t_idx <- match(trt, trt_nodes); if (is.na(t_idx)) return(data[[trt]])
+    a <- data[[trt]]
+    out <- vapply(seq_along(a), function(i) {
+      if (is.na(a[i])) return(NA_real_)
+      q <- ecdf_from[[t_idx]](a[i])                  # patient's rank in from_drug
+      quantile(vals_to[[t_idx]], probs = q, type = 1)  # same rank in to_drug
+    }, numeric(1))
+    out
+  }
+}
+```
+
+Informally, the quantile shift separates a real-world-effectiveness comparison, with the drugs at the adherence levels patients actually reach, from an adherence-controlled forgiveness comparison, with the drugs held to a common adherence profile. That distinction matches the treatment-policy and hypothetical strategies of the ICH E9(R1) estimand framework (@sec-estimand). It is not a formal mediation decomposition.
+
+
+## The forgiveness curve
+
+The forgiveness curve maps sustained adherence level to counterfactual failure risk for each drug:
+
+$$
+r_d(a) = E\big[Y(d, \overline{\text{PDC}} = a)\big]
+$$
+
+Here $Y(d, \overline{\text{PDC}} = a)$ is the failure outcome under a joint intervention that gives drug $d$ and sets adherence to $a$ at every block. So $r_d(a)$ is the risk the whole cohort would face on drug $d$ with adherence held at $a$, and $r_1(a) - r_0(a)$, Drug A minus Drug B, compares the two drugs at the same adherence. The oracle curves in @sec-adherence-shift are computed this way, by giving every simulated patient the drug. A flat $r_d(\cdot)$ means a forgiving drug, and a steep one means that small adherence drops produce large differences in failure risk.
+
+Static-regime L-TMLE estimates this curve only at bands of adherence, for the reason given under the static regime above. The longitudinal modified treatment policy (LMTP) shift estimates something other than a point on the curve: the marginal benefit of a small adherence improvement, integrated over the observed adherence distribution.
+
+The curve is therefore well estimated only where positivity is adequate, which, as the support counts in @sec-adherence-shift showed, excludes the extremes.
+
+
+## Interpretation
+
+Running the feasible-shift analysis of @sec-adherence-shift separately by drug gives drug-specific effects and shows whether the marginal return to improved adherence differs by regimen [@nugent2023mtp]. If Drug A is more forgiving, the benefit of an adherence intervention is smaller for Drug A patients, who are already doing relatively well at moderate adherence. The same intervention is worth more for Drug B patients.
+
+
+## Connection to mediation
+
+The quantile-matching analysis gives an informal decomposition of the total drug effect into an adherence-mediated component and a pharmacological (forgiveness) component. It is an approximation based on distribution shifts, not a formal mediation analysis. A formal analysis defines the direct and indirect effects as estimands in their own right, and it needs identification conditions of its own, including no unmeasured confounding of the adherence-outcome relationship. Adherence here is shaped by the patient's changing health, which the drug also affects, so the relevant results are those for a mediator with a treatment-induced confounder [@vanderweele2014mediation]. Semiparametric efficient estimators for that setting are given in @tchetgen2012mediation and implemented in the [`crumble`](https://github.com/nt-williams/crumble) R package. This handbook does not develop that framework.

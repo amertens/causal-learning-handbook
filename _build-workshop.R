@@ -37,6 +37,7 @@ dir_create(workshop_dir)
 convert_interactive <- function(lines) {
   out <- character()
   converted <- 0L
+  webr_code <- character()
   n <- length(lines)
   i <- 1L
   while (i <= n) {
@@ -66,12 +67,57 @@ convert_interactive <- function(lines) {
                "",
                "```{r}", executed, body, "```")
       converted <- converted + 1L
+      webr_code <- c(webr_code, body)
     } else {
       out <- c(out, open_line, opts, body, "```")
     }
     i <- j + 1L
   }
-  list(lines = out, converted = converted)
+  list(lines = out, converted = converted, webr_code = webr_code)
+}
+
+# WebR runs in the reader's browser with its own file system, which holds none
+# of the project's files, so a {webr-r} cell that sources a script from _data/
+# fails with "cannot open file". A page whose interactive cells name such a
+# script gets a hidden setup cell, run when the page loads, that writes the
+# script, and every _data/ script it sources in turn, into that file system.
+# The visible cells stay as the book prints them.
+data_scripts <- function(code) {
+  find <- function(x) unlist(regmatches(x, gregexpr("_data/[A-Za-z0-9_.-]+\\.R", x)))
+  found <- character()
+  todo <- find(code)
+  while (length(todo)) {
+    f <- todo[1]
+    todo <- todo[-1]
+    if (f %in% found || !file_exists(f)) next
+    found <- c(found, f)
+    inner <- readLines(f, warn = FALSE, encoding = "UTF-8")
+    todo <- c(todo, find(inner[!grepl("^\\s*#", inner)]))
+  }
+  found
+}
+
+setup_cell <- function(scripts) {
+  writes <- vapply(scripts, function(f) {
+    src <- readLines(f, warn = FALSE, encoding = "UTF-8")
+    if (any(grepl("^```", src))) stop(f, " contains a code fence and cannot be embedded")
+    paste0("writeLines(", paste(deparse(src, width.cutoff = 500L), collapse = "\n"),
+           ", ", deparse(f), ")")
+  }, character(1))
+  c("```{webr-r}", "#| context: setup",
+    "dir.create(\"_data\", showWarnings = FALSE)", writes, "```", "")
+}
+
+# The setup cell goes straight after the YAML header, so it runs before any
+# cell the reader can press Run on.
+after_front_matter <- function(lines, cell) {
+  end <- 0L
+  if (length(lines) && lines[1] == "---") {
+    close <- which(lines == "---")
+    close <- close[close > 1L]
+    if (length(close)) end <- close[1]
+  }
+  append(lines, c("", cell), after = end)
 }
 
 src_files <- c(dir_ls(".", glob = "*.qmd", recurse = FALSE),
@@ -80,9 +126,12 @@ src_files <- c(dir_ls(".", glob = "*.qmd", recurse = FALSE),
 total <- 0L
 for (f in src_files) {
   res <- convert_interactive(readLines(f, warn = FALSE))
+  scripts <- data_scripts(res$webr_code)
+  if (length(scripts)) res$lines <- after_front_matter(res$lines, setup_cell(scripts))
   writeLines(res$lines, path(workshop_dir, path_file(f)))
   if (res$converted > 0L) {
-    message("[workshop] ", path_file(f), ": ", res$converted, " interactive cell(s)")
+    message("[workshop] ", path_file(f), ": ", res$converted, " interactive cell(s)",
+            if (length(scripts)) paste0(", setup cell for ", paste(scripts, collapse = ", ")))
     total <- total + res$converted
   }
 }

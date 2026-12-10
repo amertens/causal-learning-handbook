@@ -5,15 +5,15 @@ format: html
 # Doubly Robust Estimators and Targeted Learning (AIPW + TMLE) {#sec-doubly-robust-tmle}
 *Estimators that combine outcome modeling and weighting*
 
-*Estimated reading time: 50 minutes*
+*Estimated reading time: 45 minutes*
 
 ::: {.callout-note}
 ## Learning objectives
 - Say what doubly robust protects against, and what it does not
-- Describe the efficient influence function in words, and the three ways this book uses it
-- Compute the augmented inverse probability weighting (AIPW) one-step estimator from an outcome model and a propensity model
 - Run the targeted maximum likelihood estimation (TMLE) targeting step and say why TMLE stays inside the bounds of the outcome scale
+- Describe the efficient influence function in words
 - Read influence-function standard errors and recognize when they cannot be trusted
+- Compute the augmented inverse probability weighting (AIPW) one-step estimator from an outcome model and a propensity model
 :::
 
 G-computation depends on correctly modeling the *outcome*, and inverse probability of treatment weighting (IPTW) depends on correctly modeling the *treatment mechanism*. Each of those methods stakes everything on one model. AIPW and TMLE draw on both.
@@ -22,93 +22,32 @@ G-computation depends on correctly modeling the *outcome*, and inverse probabili
 
 ## Why doubly robust estimators?
 
-A doubly robust estimator stays consistent if **either** the treatment model or the outcome model is correctly specified [@vanderLaan2011targeted; @bang2005doubly]. (Consistent, here and throughout the chapter, is the statistical sense of the word: the estimate converges to the true effect as the sample grows. It is unrelated to the consistency assumption of @sec-roadmap.) Because it draws on both sources of information, it gives you two chances to get the answer right, and it often does better than g-computation or IPTW used alone [@schuler2017tmle; @smith2023systematic]. The goal is unchanged from previous chapters: estimate $E[Y(1)] - E[Y(0)]$, the population-level risk difference.
+A doubly robust estimator stays consistent if **either** the treatment model or the outcome model is correctly specified [@vanderLaan2011targeted; @bang2005doubly]. (Consistent, here and throughout the chapter, is the statistical sense of the word: the estimate converges to the true effect as the sample grows. It is unrelated to the consistency assumption of @sec-roadmap.) Because it draws on both sources of information, it gives you two chances to get the answer right, and it often does better than g-computation or IPTW used alone [@schuler2017tmle; @smith2023systematic]. The goal is unchanged from previous chapters: estimate $E[Y(1)] - E[Y(0)]$, the population-level risk difference.
+
+The reason to want more than g-computation is clearest when Super Learner (@sec-superlearner) fits the outcome model. A flexible learner is tuned to predict each patient's outcome well, and it gets there by accepting some bias in each prediction in exchange for less variance. Averaging the predictions into an effect estimate keeps part of that bias. The bias shrinks as the sample grows, but more slowly than the standard error does, so in a large sample the estimate can sit further from the truth than its own uncertainty, and an interval centered on it misses. TMLE adds one small update to the outcome model, computed from the propensity score, that removes the part of the bias that matters for the ATE. What remains depends on the product of the errors in the outcome model and the propensity score, which is small when both are estimated reasonably well. That is the source of TMLE's double robustness and of a standard error that the influence function supplies.
 
 ---
 
 ## AIPW and TMLE
 
-AIPW [@robins1994estimation; @bang2005doubly] and TMLE [@vanderLaan2006tmle] are **two strategies for solving the same problem**. Each produces an estimator of the ATE (average treatment effect) that uses both the outcome model $Q(A, W) = E[Y \mid A, W]$ and the propensity score $g(W) = P(A=1 \mid W)$. Each is doubly robust. Each is also semiparametrically efficient, meaning it reaches the smallest variance any estimator can achieve without assuming a parametric model.
+AIPW [@robins1994estimation; @bang2005doubly] and TMLE [@vanderLaan2006tmle] are **two strategies for solving the same problem**. Each produces an estimator of the ATE (average treatment effect) that uses both the outcome model $Q(A, W) = E[Y \mid A, W]$ and the propensity score $g(W) = P(A=1 \mid W)$. Each is doubly robust. Each is also semiparametrically efficient, meaning it reaches the smallest variance any estimator can achieve without assuming a parametric model [@hahn1998efficiency].
 
 Together, $Q$ and $g$ are called the **nuisance functions**: we have to estimate them on the way to the ATE, but they are not themselves the quantity we care about.
 
-Both estimators are derived from the **[efficient influence function](notation.qmd) (EIF)** for the ATE. Under regularity conditions, which are technical requirements on how well the nuisance estimates behave and are spelled out later in the chapter, both reach the same asymptotic distribution and the same efficiency bound. The EIF is also called the efficient influence *curve* (EIC). The two names mean the same thing. EIF is the more common one in the literature, and the code in this book uses `EIC` as the variable name.
-
-What separates them is **how** they put the EIF to work:
-
-- **AIPW** is a *one-step* estimator. It begins with the g-computation estimate (the mean of $Q(1, W) - Q(0, W)$) and *adds* an explicit correction term derived from the EIF. That sum solves the EIF estimating equation by construction, which means the per-patient EIF values average to zero.
-- **TMLE** is a *substitution* (plug-in) estimator. It begins with the same initial $Q$, then *modifies* it (through a small "fluctuation" guided by $g$) until the substitution estimator $\frac{1}{n}\sum_i [Q^*(1, W_i) - Q^*(0, W_i)]$ already solves the EIF equation. There is no extra correction term because the correction has been folded into the updated $Q^*$.
-
-Both routes land on an estimator with the same large-sample behavior. Their structural difference, a sum versus a substitution, is what produces the practical differences we return to at the end of the chapter. TMLE estimates respect the bounds of the outcome scale (probabilities stay in $[0, 1]$, for instance), they read as means of valid counterfactual predictions, and they slot naturally into cross-validated machine learning. AIPW takes less code and is equally valid when propensity scores are well-behaved.
-
-::: {.callout-note}
-## Uses of the efficient influence function
-
-AIPW and TMLE are two of three standard strategies for turning the same efficient influence function into an estimator. When both nuisance models are consistent, all three are asymptotically equivalent and share the same standard error. They part ways only in finite samples.
-
-- **One-step (AIPW).** Start from the g-computation plug-in and add the average of the influence-function correction. Least code to write, but the correction is unbounded, so under extreme propensity scores the estimate can fall outside the parameter space.
-- **Estimating equation.** Solve the influence-function estimating equation for the parameter directly. Flexible, but like the one-step it is not a substitution estimator, so nothing guarantees the estimate stays in range.
-- **Substitution (TMLE).** Update the outcome model until the plug-in itself solves the equation. More machinery to implement, but the estimate is a mean of valid predictions, so it respects bounds, re-aggregates cleanly to other scales, and pairs naturally with cross-fitting (fitting the nuisance models on part of the data and predicting on the rest, in rotation).
-
-On large samples with good overlap the three agree. The differences surface in finite samples and under poor overlap, so TMLE is the usual default for bounded outcomes.
-:::
-
-::: {.callout-note}
-## Influence functions
-
-Almost any estimator in this book can be rewritten, to a close approximation, as a simple average of one number per patient. That per-patient number is the patient's value of the **influence function**: it says how far, and in which direction, that single patient pulls the final estimate. An applied reader needs only two consequences of this. First, the spread of those per-patient pulls is what sets the standard error: take their standard deviation and divide by the square root of the sample size. Second, an estimator reaches the smallest possible standard error when its influence function is the *efficient* one. For the theory in full, see @bickel1993efficient and @tsiatis2006semiparametric. For a shorter applied introduction, see @hines2022demystifying.
-
-TMLE nudges the fitted models until the pulls average to zero, which is what makes it consistent and doubly robust. The pulls it zeroes out are the *efficient* influence function specifically, so the estimator also reaches the efficiency bound when both models are consistently estimated.
-
-The influence values are not all of similar size, and the few large ones set the width of the confidence interval. Two patients show the range. Suppose the estimate is a risk difference and we have computed each patient's influence value. An ordinary patient, well matched on covariates with a predictable outcome, might have an influence value near $0$, so dropping them barely moves the estimate. An influential patient, say a treated patient with a propensity score of only $0.03$ (treatment was very unlikely for someone with their covariates) who then died, might have an influence value of $+18$. That one patient pulls the estimate upward, and a handful like them widen the confidence interval, because a few large values inflate the standard deviation that sets the standard error. The inference code later in this chapter computes these per-patient numbers.
-:::
-
----
-
-## AIPW: The one-step doubly robust estimator
-
-:::{.callout-note}
-## What makes AIPW "doubly robust"?
-
-AIPW augments the g-computation estimator with an inverse-probability-weighted (IPW) residual correction. The construction guarantees that:
-
-- If the **treatment model** is correctly specified (and positivity holds), the IPW correction gives a consistent estimate of the causal effect even when the outcome model is wrong
-- If the **outcome model** is correctly specified, the correction term has mean zero and the g-computation component carries the estimate
-- If **both** are correctly specified (and the nuisance estimates converge fast enough), the estimator hits the **semiparametric efficiency bound** [@hahn1998efficiency], the smallest asymptotic variance available among regular asymptotically linear estimators (roughly, estimators that behave like an average of per-patient influence values, as in the box above)
-
-This is the *one-step* idea from semiparametric theory: take a plug-in estimator, add the empirical mean of the EIF correction, and the result is a $\sqrt{n}$-consistent estimator that solves the EIF estimating equation [@robins1994estimation; @bang2005doubly]. ($\sqrt{n}$-consistent means the estimation error shrinks at the rate $1/\sqrt{n}$, the same rate as a sample mean. That rate is what lets a normal approximation deliver confidence intervals and hypothesis tests.)
-
-"Doubly robust" is a *consistency* property. It guarantees the estimator converges to the truth as $n \to \infty$ under the stated conditions, not that it is unbiased in finite samples.
-:::
-
-### Formula
-
-Write $g(W) = P(A = 1 \mid W)$ for the propensity score and $Q(a, W) = E[Y \mid A = a, W]$ for the outcome regression. The two counterfactual means are then:
-
-$$
-\hat{\mu}_1 = \frac{1}{n} \sum_i \left[ Q(1, W_i) + \frac{A_i}{g(W_i)} \big(Y_i - Q(1, W_i)\big) \right]
-$$
-
-$$
-\hat{\mu}_0 = \frac{1}{n} \sum_i \left[ Q(0, W_i) + \frac{1 - A_i}{1 - g(W_i)} \big(Y_i - Q(0, W_i)\big) \right]
-$$
-
-ATE = $\hat{\mu}_1 - \hat{\mu}_0$
-
-The structure is *G-computation plus an EIF correction*. The first term, $Q(a, W_i)$, is the outcome-model prediction, which is the g-computation ingredient. The second term is an IPW-weighted residual that corrects any bias in the outcome model. If $Q$ is correct, the residuals average to zero and the correction vanishes, so we recover g-computation. If $Q$ is wrong but $g$ is correct, the IPW correction fixes the bias, so we recover IPTW-style behavior. The "augmentation" in AIPW's name is this correction, added to the g-computation plug-in.
+Both estimators are derived from the **[efficient influence function](notation.qmd) (EIF)** for the ATE. Under regularity conditions, which are technical requirements on how well the nuisance estimates behave and are spelled out later in the chapter, both reach the same asymptotic distribution and the same efficiency bound. The EIF is also called the efficient influence *curve* (EIC), and the code uses `EIC` as a variable name.
 
 ---
 
 ## HIV antiretroviral therapy cohort
 
-We use the same point-treatment highly active antiretroviral therapy (HAART) cohort from @sec-gcomputation and @sec-iptw so that all three estimators (g-computation, IPTW, AIPW/TMLE) can be compared on identical data. The treatment is `ever_haart` (1 = initiated HAART at any point, 0 = never), the outcome is `died`, and we adjust for baseline age, sex, and baseline square-root CD4 count.
+We use the simulated HIV cohort of @sec-gcomputation and @sec-iptw, so that g-computation, IPTW, AIPW and TMLE can be compared on the same data (@sec-running-case-study describes the cohort). The treatment is `haart` (1 = started highly active antiretroviral therapy (HAART) at seroconversion, 0 = never started), the outcome is `died` (death within five years), and we adjust for age, sex, and the square root of CD4 count at seroconversion.
 
 ```{r}
 #| interactive: true
 #| code-fold: true
 library(tidyverse)
 
-source("_data/load-haart-cohort.R")
+source("_data/simulate-haart-cohort.R")
 dat <- as_tibble(haart_baseline)
 n <- nrow(dat)
 ```
@@ -117,59 +56,30 @@ n <- nrow(dat)
 
 ## Fit outcome and propensity score models
 
-Both estimators need the same two nuisance fits, so we estimate them once here and reuse them throughout the chapter. The outcome model regresses death on treatment and the baseline covariates. The treatment model regresses HAART initiation on those same covariates. Fitting them before either estimator is built is what makes the later comparison a comparison of estimators rather than of nuisance fits.
+Both estimators need the same two nuisance fits, so we estimate them once here and reuse them throughout the chapter. The outcome model regresses death on treatment and the baseline covariates. The treatment model regresses HAART initiation on those same covariates.
 
 ```{r}
 #| interactive: true
-Qmod <- glm(died ~ ever_haart + age + sex + cd4_sqrt_baseline,
+Qmod <- glm(died ~ haart + age + sex + cd4_sqrt_baseline,
             family = binomial, data = dat)
-gmod <- glm(ever_haart ~ age + sex + cd4_sqrt_baseline,
+gmod <- glm(haart ~ age + sex + cd4_sqrt_baseline,
             family = binomial, data = dat)
 
 dat <- dat %>%
   mutate(
-    ps = predict(gmod, type = "response"),
-    Q1 = predict(Qmod, newdata = mutate(dat, ever_haart = 1), type = "response"),
-    Q0 = predict(Qmod, newdata = mutate(dat, ever_haart = 0), type = "response")
+    ps = pmin(pmax(predict(gmod, type = "response"), 0.01), 0.99),  # bounded, see below
+    Q1 = predict(Qmod, newdata = mutate(dat, haart = 1), type = "response"),
+    Q0 = predict(Qmod, newdata = mutate(dat, haart = 0), type = "response")
   )
 ```
 
 ---
 
-## Compute AIPW estimator
-
-With both nuisance fits in hand, the AIPW estimate is one line per treatment arm: average the outcome-model prediction plus its weighted residual, then take the difference.
-
-```{r}
-#| interactive: true
-aipw_est <- with(dat, {
-  mu1 <- mean( Q1 + ever_haart * (died - Q1) / ps )
-  mu0 <- mean( Q0 + (1 - ever_haart) * (died - Q0) / (1 - ps) )
-  ate <- mu1 - mu0
-  c(mu1 = mu1, mu0 = mu0, ate = ate)
-})
-aipw_est
-```
-
-Each AIPW component starts with the outcome-model prediction and adds a weighted residual correction. For instance, `Q1 + ever_haart * (died - Q1) / ps` corrects $Q(1, W)$ by upweighting the residual $(\text{died} - Q1)$ for treated individuals. This structure is what makes AIPW doubly robust: even if $Q$ is wrong, the IPW correction fixes the bias as long as the propensity model is correct, and if $g$ is wrong instead, the outcome model carries the estimate.
-
----
-
-## TMLE: The substitution doubly robust estimator
-
-TMLE solves the same EIF estimating equation as AIPW, but it gets there by **modifying $Q$** instead of tacking on an external correction. After a small targeted update guided by the propensity score (the "clever covariate"), the substitution estimator $\frac{1}{n}\sum_i [Q^*(1, W_i) - Q^*(0, W_i)]$ already solves the EIF equation by construction.
-
-This substitution structure has three practical consequences:
-
-1. Predicted probabilities always stay in $[0, 1]$ (the AIPW correction can push the sum outside the parameter space when propensity scores are extreme)
-2. The estimator is a mean of valid counterfactual predictions, so it reads directly as a difference of two average risks. A different parameter, such as a subgroup effect, needs its own targeting step
-3. It fits naturally with ensemble machine learning (Super Learner) [@vanderLaan2007superlearner], and cross-validated TMLE (CV-TMLE) gives valid inference under regularity conditions even when the nuisance functions are estimated with flexible learners [@zheng2010cvtmle; @levy2018easy; @zheng2011crossvalidated]
-
----
-
 ## TMLE step by step
 
-Step 1 fits the initial outcome model, $Q$. We need an estimate of $E[Y \mid A, W]$, and we fit one above as `Qmod`, a logistic regression of `died` on `ever_haart`, `age`, `sex`, and `cd4_sqrt_baseline`. From it we need three sets of predictions for each individual:
+TMLE is a *substitution* (plug-in) estimator. It begins with an initial outcome model $Q$, as g-computation does, then *modifies* it (through a small "fluctuation" guided by $g$) until the substitution estimator $\frac{1}{n}\sum_i [Q^*(1, W_i) - Q^*(0, W_i)]$ solves the EIF estimating equation, which means the per-patient EIF values average to zero.
+
+Step 1 fits the initial outcome model, $Q$. We need an estimate of $E[Y \mid A, W]$, and we fit one above as `Qmod`, a logistic regression of `died` on `haart`, `age`, `sex`, and `cd4_sqrt_baseline`. From it we need three sets of predictions for each individual:
 
 - `Qinit`, the prediction at the treatment the patient actually received, used to fit the fluctuation in Step 4.
 - $Q_n^0(1, W_i)$, the predicted outcome if treated, stored above as `Q1`.
@@ -186,7 +96,7 @@ expit <- function(x) 1/(1+exp(-x))   # inverse logit, same as base R's plogis()
 Qinit <- predict(Qmod, type="response")
 ```
 
-Step 2 supplies the propensity score. The score $g(W) = P(A = 1 \mid W)$ is what builds the clever covariate in the next step, and we already fit that model above.
+Step 2 supplies the propensity score. The score $g(W) = P(A = 1 \mid W)$ is what builds the clever covariate in the next step, and we already fit that model above. We bounded the fitted scores at 0.01 and 0.99, the bound described in @sec-superlearner. In this cohort they run from `r round(min(dat$ps), 2)` to `r round(max(dat$ps), 2)`, so the bound changes none of them.
 
 ```{r}
 #| interactive: true
@@ -208,19 +118,18 @@ For computing the counterfactual means, we also need the treatment-specific comp
 - $H_1(W) = \frac{1}{g(W)}$ (for the treated potential outcome)
 - $H_0(W) = \frac{-1}{1 - g(W)}$ (for the control potential outcome)
 
-Think of it as a nudge that pushes most where the outcome model is most vulnerable: the patients who got a treatment almost no one like them received. More precisely, the clever covariate is large when the received treatment was unlikely given the covariates, meaning a small $g(W)$ for a treated patient or a small $1 - g(W)$ for an untreated one. Those are the patients where the outcome model is most likely to be wrong, since few similar patients received the same treatment, so the update leans most on them. That is how the clever covariate directs the fluctuation to reduce bias for the specific estimand we care about, the ATE.
+The clever covariate is large when the received treatment was unlikely given the covariates, meaning a small $g(W)$ for a treated patient or a small $1 - g(W)$ for an untreated one. Those are the patients where the outcome model is most likely to be wrong, since few similar patients received the same treatment, so the update leans most on them. That is how the clever covariate directs the fluctuation to reduce bias for the specific estimand we care about, the ATE.
 :::
 
-Step 3 computes the clever covariate at each patient's observed treatment. Recall the two patients from the influence-function box. The treated patient with $g(W) = 0.03$ gets $H = 1/0.03 \approx 33$. Multiply that by a residual $Y - Q^*$ of roughly $0.55$ and you get the influence value of about $+18$ quoted there. A well-matched patient with $g(W)$ near $0.5$ gets $|H| = 2$ and, with a small residual, an influence value near zero.
+Step 3 computes the clever covariate at each patient's observed treatment.
 
 ```{r}
 #| interactive: true
 # Step 3: Clever covariate at observed treatment
-H <- with(dat, ever_haart/ps - (1-ever_haart)/(1-ps))  # <1>
+H <- with(dat, haart/ps - (1-haart)/(1-ps))
 ```
-1. $H(A,W)$ is derived from the efficient influence function for the ATE. For treated observations ($A=1$) it equals $1/g(W)$; for controls ($A=0$) it equals $-1/(1-g(W))$. This combined form simultaneously handles both arms and directs the fluctuation step specifically toward the ATE estimand rather than any other parameter.
 
-Step 4 fits the fluctuation model and updates the predictions. This is the "targeting" step, and it is where TMLE structurally parts ways with AIPW. Instead of *adding* the EIF correction to the g-computation estimate (the AIPW recipe), we use the propensity score (through the clever covariate) to *update Q* until the correction term vanishes inside the substitution estimator.
+Step 4 fits the fluctuation model and updates the predictions. This is the "targeting" step. We use the propensity score (through the clever covariate) to *update Q* until the substitution estimator solves the EIF equation.
 
 This step estimates one number, $\epsilon$. We fit a logistic regression of $Y$ on $H$ with the initial logit-predictions as an offset:
 
@@ -228,9 +137,7 @@ $$
 \text{logit}(E[Y \mid A, W]) = \text{logit}(Q_n^0(A, W)) + \epsilon \cdot H(A, W)
 $$
 
-The offset holds the Step 1 predictions fixed: no coefficient is estimated for them, and they enter as a known, patient-specific intercept. The clever covariate is the only predictor with a free coefficient, and that coefficient is $\epsilon$. The estimated $\hat{\epsilon}$ then **updates** (fluctuates) the initial predictions. This fluctuation must be applied to the counterfactual predictions $Q_n^0(1, W)$ and $Q_n^0(0, W)$ using their respective clever covariates $H_1$ and $H_0$. The step ensures the final estimates solve the efficient influence function equation, which is what gives TMLE its double robustness and efficiency.
-
-The targeting step does not try to improve prediction in general. It adjusts the initial outcome predictions specifically to reduce bias for the ATE. A well-calibrated prediction model might predict individual outcomes accurately yet still produce a biased ATE once predictions are averaged. The fluctuation step corrects this discrepancy by pulling in information from the propensity score.
+The offset holds the Step 1 predictions fixed: no coefficient is estimated for them, and they enter as a known, patient-specific intercept. The clever covariate is the only predictor with a free coefficient, and that coefficient is $\epsilon$. The estimated $\hat{\epsilon}$ then **updates** (fluctuates) the initial predictions.
 
 ```{r}
 #| interactive: true
@@ -241,13 +148,13 @@ epsilon <- glm(dat$died ~ -1 + offset(logit(Qinit)) + H,  # <1>
 1. The `-1` suppresses the intercept; `offset(logit(Qinit))` fixes the initial Q predictions on the logit scale so only the coefficient on `H` (the fluctuation parameter ε) is estimated
 2. Logistic family keeps the update on the probability scale; `$coef` extracts the single ε; a small number close to zero means the initial Q needed little correction
 
-Step 5 applies the fluctuation to the counterfactual predictions and averages them. Make two copies of the data. In the first, set everyone's treatment to "treated" and predict each patient's outcome. In the second, set everyone to "control" and predict again. These are the counterfactual predictions: each patient's estimated outcome in a world where they were treated and in a world where they were not. The targeting step then nudges both, using the arm-specific clever covariates, and the TMLE estimate is the difference of the two averages.
+Step 5 applies the fluctuation to the counterfactual predictions of Step 1, each patient's predicted outcome if treated and if untreated, using the arm-specific clever covariates. The TMLE estimate is the difference of the two averages.
 
 ```{r}
 #| interactive: true
 # Get initial (pre-fluctuation) predictions under each treatment
-Q1_init <- predict(Qmod, newdata = mutate(dat, ever_haart = 1), type="response")
-Q0_init <- predict(Qmod, newdata = mutate(dat, ever_haart = 0), type="response")
+Q1_init <- predict(Qmod, newdata = mutate(dat, haart = 1), type="response")
+Q0_init <- predict(Qmod, newdata = mutate(dat, haart = 0), type="response")
 
 # Clever covariates for counterfactual treatment values
 H1 <- 1 / ps          # <1>
@@ -265,11 +172,11 @@ tmle_ate
 2. Apply the fluctuation on the logit scale, then `expit()` (the inverse logit, identical to base R's `plogis()`) maps back to probability, guaranteeing all targeted predictions stay in $[0,1]$, unlike AIPW which can violate these bounds
 3. The TMLE **substitution estimator**: take the sample mean of each arm's targeted predictions. No explicit weighting needed; the clever covariate already incorporated the propensity score.
 
-The initial outcome and propensity score models need not be logistic regressions. They can be estimated with Super Learner [@vanderLaan2007superlearner], an ensemble machine learning approach covered in the next chapter that reduces sensitivity to model misspecification. Super Learner uses cross-validation to combine many candidate models into a single prediction. It is formally introduced in @sec-superlearner, and for now the `Q.SL.library` and `g.SL.library` arguments in the software example at the end of the chapter can be read as a flexible stand-in for the single logistic-regression nuisance fits.
+The initial outcome and propensity score models need not be logistic regressions. They can be estimated with Super Learner [@vanderLaan2007superlearner], the ensemble of @sec-superlearner. In the software example at the end of the chapter, the `Q.SL.library` and `g.SL.library` arguments name the candidate learners for the outcome model and the propensity score.
 
-### The targeting step in the HAART example
+### The targeting step in a simulated dataset
 
-The fluctuation is easier to believe once you have seen it work. The simulation below builds a dataset where the outcome depends on $W$ through a squared term, then fits an outcome model that leaves that term out. The plug-in estimate from that model is badly wrong. Targeting, which uses only the propensity score and the residuals, pulls it most of the way back (@fig-targeting-step).
+The fluctuation is easier to believe once you have seen it work. The simulation below builds a dataset where the outcome depends on $W$ through a squared term, then fits an outcome model that leaves that term out. The plug-in estimate from that model is badly wrong. Targeting, which uses only the propensity score and the residuals, pulls it most of the way back (@fig-targeting-step). This treatment model gives some patients a propensity score above 0.99, so the code bounds the score at 0.01 and 0.99, as for the HIV cohort.
 
 ```{r}
 #| label: targeting-demo
@@ -289,6 +196,7 @@ QA <- predict(qfit, type = "response")
 
 # Correctly specified treatment model
 g  <- predict(glm(A ~ W + I(W^2), family = binomial, data = d), type = "response")
+g  <- pmin(pmax(g, 0.01), 0.99)                   # bound the propensity score
 HA <- ifelse(A == 1, 1 / g, -1 / (1 - g))
 
 psi_plugin <- mean(Q1 - Q0)                       # before targeting
@@ -339,31 +247,23 @@ ggplot(stages, aes(stage, est)) +
 
 ## TMLE inference: Standard errors and confidence intervals
 
+::: {.callout-note}
+## Influence functions
+
+Almost any estimator in this book can be rewritten, to a close approximation, as a simple average of one number per patient. That per-patient number is the patient's value of the **influence function**: it says how far, and in which direction, that single patient pulls the final estimate. An applied reader needs only two consequences of this. First, the spread of those per-patient pulls is what sets the standard error: take their standard deviation and divide by the square root of the sample size. Second, an estimator reaches the smallest possible standard error when its influence function is the *efficient* one. For the theory in full, see @bickel1993efficient and @tsiatis2006semiparametric. For a shorter applied introduction, see @hines2022demystifying.
+
+The influence values are not all of similar size, and the few large ones set the width of the confidence interval. Two patients show the range. Suppose the estimate is a risk difference and we have computed each patient's influence value. An ordinary patient, well matched on covariates with a predictable outcome, might have an influence value near $0$, so dropping them barely moves the estimate. An influential patient, say a treated patient with a propensity score of only $0.03$ (treatment was very unlikely for someone with their covariates) who then died, might have an influence value of $+18$. That one patient pulls the estimate upward, and a handful like them widen the confidence interval, because a few large values inflate the standard deviation that sets the standard error. The inference code below computes these per-patient numbers.
+:::
+
 One major advantage of TMLE is that inference follows directly from the **efficient influence function**. Using the clever covariate $H(A, W)$ defined above, where $H(A, W) = A/g(W) - (1-A)/(1-g(W))$, the EIF for the ATE at the TMLE fit can be written in a single unified form:
 
 $$
 D_i = H(A_i, W_i)\big(Y_i - Q^*(A_i, W_i)\big) + Q^*(1, W_i) - Q^*(0, W_i) - \hat{\psi}
 $$
 
-Equivalently, expanding $H$ into its treatment-arm-specific components $H_1(W) = 1/g(W)$ and $H_0(W) = -1/(1-g(W))$ (which already include the sign for each arm):
-
-$$
-D_i = \frac{A_i}{g(W_i)}\big(Y_i - Q_1^*(W_i)\big) - \frac{1-A_i}{1-g(W_i)}\big(Y_i - Q_0^*(W_i)\big) + Q_1^*(W_i) - Q_0^*(W_i) - \hat{\psi}
-$$
-
 where $\hat{\psi}$ is the TMLE ATE estimate. Because the EIF is mean-zero at the TMLE fit, its sample variance is $\hat{\sigma}^2 = \frac{1}{n}\sum_i D_i^2$. The variance of the estimator is then this EIF variance divided by the sample size, $\widehat{\text{Var}}(\hat{\psi}) = \hat{\sigma}^2 / n$, so the standard error is $\hat{\sigma}/\sqrt{n}$.
 
-The same EIF underlies AIPW's variance estimator, which is the deeper reason both estimators share an asymptotic distribution. They differ in how they *form* the point estimate, not in the influence function used for inference.
-
-::: {.callout-important}
-## When is EIF-based inference valid?
-
-The EIF-based variance estimator and resulting Wald-type confidence intervals are asymptotically valid when (i) both nuisance models are consistently estimated, (ii) positivity holds, and (iii) certain regularity and rate conditions are met. If only one nuisance model is consistent, the point estimate stays consistent, but the EIF-based standard error can be too large or too small.
-
-When **data-adaptive or machine learning** methods estimate the nuisance functions, those conditions include an empirical-process condition (Donsker class membership, a limit on how flexible the nuisance estimators may be) that flexible learners typically violate. **Cross-fitting** (sample splitting) or **CV-TMLE** removes the need for it. Cross-fitting is available in the `tmle3` and `drtmle` R packages [@zivich2021crossfit]. The classic `tmle` package [@gruber2012tmlepackage] uses cross-validated initial outcome predictions by default (`cvQinit = TRUE`) but does not cross-fit the propensity score, and it remains valid when the Super Learner library is not too aggressive, that is, when its learners meet the condition above.
-
-Four sources develop the pieces of this argument. @zheng2011crossvalidated gives the theoretical foundations for cross-validated targeting, and @vandervaart1998asymptotic the empirical-process results these conditions rest on. @chernozhukov2018dml makes the cross-fitting argument in the double machine learning formulation, and @kennedy2024semiparametric reviews the whole area for applied statisticians.
-:::
+Recall the two patients from the influence-function box. The treated patient with $g(W) = 0.03$ gets $H = 1/0.03 \approx 33$. Multiply that by a residual $Y - Q^*$ of roughly $0.55$ and you get the influence value of about $+18$ quoted there. A well-matched patient with $g(W)$ near $0.5$ gets $|H| = 2$ and, with a small residual, an influence value near zero.
 
 ```{r}
 #| interactive: true
@@ -373,8 +273,8 @@ Y_obs <- dat$died
 # EIF (efficient influence function) components
 # For treated: use Q1_star; for control: use Q0_star
 # But we need Q* at the OBSERVED A for the residual terms
-Qstar_obs <- ifelse(dat$ever_haart == 1, Q1_star, Q0_star)  # <1>
-H_obs <- ifelse(dat$ever_haart == 1, H1, H0)                 # <1>
+Qstar_obs <- ifelse(dat$haart == 1, Q1_star, Q0_star)  # <1>
+H_obs <- ifelse(dat$haart == 1, H1, H0)                 # <1>
 
 # Efficient influence function for each observation
 EIC <- H_obs * (Y_obs - Qstar_obs) + Q1_star - Q0_star - tmle_ate  # <2>
@@ -391,6 +291,9 @@ tibble(
   CI_upper = ci_upper
 )
 ```
+1. Select the targeted Q prediction and clever covariate at each observation's *observed* treatment value. Together they form the inverse-probability-weighted (IPW) residual term that corrects for outcome model error.
+2. The EIF has two parts: (a) $H(A,W)(Y - Q^*)$, an IPW-weighted residual that corrects any outcome model bias, and (b) $(Q_1^* - Q_0^* - \hat\psi)$, the centered substitution component. When the fluctuation step correctly solved the EIF equation, the sample mean of the EIF is exactly zero.
+3. When both nuisance models are consistent, the EIF variance divided by $n$ gives the semiparametric efficient variance. This holds even when machine learning fits the nuisance models, given cross-fitting (@sec-cross-fitting).
 
 ```{r}
 #| label: fig-tmle-eic
@@ -405,106 +308,35 @@ tibble(eic = EIC) |>
        title = "Where the TMLE standard error comes from") +
   theme_minimal()
 ```
-1. Select the targeted Q prediction and clever covariate at each observation's *observed* treatment value; needed to form the IPW-weighted residual term that corrects for outcome model error
-2. The EIF has two parts: (a) $H(A,W)(Y - Q^*)$; an IPW-weighted residual that corrects any outcome model bias, and (b) $(Q_1^* - Q_0^* - \hat\psi)$; the centered substitution component. When the fluctuation step correctly solved the EIF equation, the sample mean of the EIF is exactly zero.
-3. When both nuisance models are consistent, the EIF variance divided by $n$ gives the semiparametric efficient variance; this is valid even when machine learning is used for nuisance models (with appropriate cross-fitting)
 
-The EIF-based standard error is the other main output of TMLE. @fig-tmle-eic plots each patient's EIF contribution, and the standard error is the spread of that histogram divided by $\sqrt{n}$, with the tails doing most of the work. Because the fluctuation step solves the EIF estimating equation, the resulting confidence interval achieves approximately correct coverage under the conditions in the box above, even when machine learning is used for the nuisance models (provided cross-fitting or another sample-splitting technique is employed). If the confidence interval excludes zero, we have evidence at the 95% confidence level that the treatment has a non-null causal effect on the outcome.
+@fig-tmle-eic plots the EIF contribution of each patient in the HIV cohort.
 
 ---
 
-## AIPW vs TMLE: A detailed comparison
+## Cross-fitting for valid inference with flexible learners {#sec-cross-fitting}
 
-With both estimators in hand, we can say what they share and where they part.
+The EIF-based variance estimator and resulting Wald-type confidence intervals are asymptotically valid when (i) both nuisance models are consistently estimated, (ii) positivity holds, and (iii) certain regularity and rate conditions are met. If only one nuisance model is consistent, the point estimate stays consistent, but the EIF-based standard error can be too large or too small. When **data-adaptive or machine learning** methods estimate the nuisance functions, those conditions include an empirical-process condition (the Donsker condition, a limit on how flexible the nuisance estimators may be) that flexible learners typically violate.
 
-### What is the same
+Cross-validated TMLE (CV-TMLE) [@zheng2011crossvalidated; @zheng2010cvtmle] removes the Donsker condition by **cross-fitting** the nuisance estimates. Fit the nuisance models on one part of the data and run the targeting step on a part held out from that fit. On the held-out part the nuisance estimator is a fixed function, and fixed functions are trivially Donsker, so the empirical process term that the condition was there to control is no longer a problem. Double/debiased machine learning (DML) [@chernozhukov2018dml] uses the same device.
 
-Both AIPW and TMLE are constructed from the **same efficient influence function** for the ATE. As a direct consequence:
+How do you get a held-out prediction for every observation, rather than for one validation set only? The usual implementation rotates the split across V folds [@zheng2010cvtmle; @levy2018easy]:
 
-- **Doubly robust.** Both are consistent for the ATE if either the outcome model $Q$ or the propensity score $g$ is correctly specified.
-- **Semiparametric efficiency.** Both achieve the semiparametric efficiency bound when both nuisances converge fast enough (typically rates faster than $n^{-1/4}$ each, so the product of their errors shrinks faster than $n^{-1/2}$).
-- **Same asymptotic distribution.** Under regularity conditions, both are asymptotically linear with the *same* influence function (the EIF), so both have the same asymptotic variance and the same EIF-based standard errors.
-- **Same nuisance requirements.** Both need an outcome model, a propensity model, positivity, and (when flexible learners are used) cross-fitting to control the empirical process bias from data-adaptive nuisance estimation.
+1. Split the data into V folds.
+2. For each fold $v$, fit $\hat{Q}^{(-v)}$ and $\hat{g}^{(-v)}$ on the *training* data (all folds except $v$).
+3. Generate predictions for fold $v$ using the models fit without fold $v$.
+4. Stack all V sets of predictions together.
+5. Run the TMLE targeting step on the full (stacked) dataset using the cross-validated predictions.
+6. Compute the estimate and influence-curve-based inference.
 
-In large samples, on data with well-behaved propensity scores and with both nuisance models consistent, AIPW and TMLE are nearly indistinguishable. They part company in finite samples, and in their structural form.
+Cross-fitting does not make a misspecified nuisance model correct, and it does not correct bias in the point estimate. Two requirements also survive cross-fitting. The nuisance estimators still have to be consistent. Their convergence rates still matter as well: the rates at which the outcome-model and treatment-model prediction errors shrink must multiply to something faster than $n^{-1/2}$, which means roughly $n^{-1/4}$ for each, so arbitrarily flexible does not mean arbitrarily slow to converge. The price of cross-fitting is computational, since you fit V nuisance models instead of one.
 
-### What is different, and why
-
-The structural distinction is **additive correction (AIPW) versus substitution / fluctuation (TMLE)**, and nearly every practical difference traces back to it.
-
-| Property | AIPW | TMLE |
-|---|---|---|
-| How the EIF equation is solved | Add the empirical EIF correction to g-computation | Update $Q \to Q^*$ until the substitution estimator solves it |
-| Form of the estimator | Sum of plug-in + IPW-weighted residual | Mean of $Q^*(1, W) - Q^*(0, W)$ |
-| Predictions bounded in $[0, 1]$ | No: the IPW correction is unbounded; with extreme $g$, the estimate can exit the parameter space | Yes: logit-scale fluctuation guarantees $Q^* \in [0, 1]$ |
-| Plug-in interpretability | No: sums of residuals do not decompose cleanly | Yes: every estimate is a mean of valid counterfactual predictions |
-| Integration with Super Learner | Works with cross-fitting (as in double machine learning) [@chernozhukov2018dml; @vanderlaan2019cvtmledml] | Designed alongside Super Learner; CV-TMLE is the standard recipe |
-| Implementation complexity | Low (one formula) | Moderate (initial fit + fluctuation + targeted predictions) |
-| Inference (EIF-based SEs) | Yes | Yes |
-
-The most consequential of these is **boundedness**. When some propensity scores are near 0 or 1, the AIPW correction term $\frac{A}{g(W)}(Y - Q(1,W))$ can be large in magnitude and same-signed across many observations. Add it to the g-computation plug-in and you can get probability estimates above 1 or below 0, or risk-difference estimates outside $[-1, 1]$. TMLE absorbs the same correction *into* $Q$ on the logit scale, so the substitution estimator is always a mean of valid probabilities. This is a structural guarantee, not a finite-sample lucky break.
-
-The next example is deliberately small and extreme, so the mechanism is visible. Two treated patients had a propensity score of only $0.02$ (they looked very unlikely to be treated) and did have the outcome, so their inverse-probability weights are enormous.
-
-```{r}
-g  <- c(0.02, 0.02, 0.50, 0.50, 0.98, 0.98)
-A  <- c(1,    1,    1,    0,    1,    0)
-Y  <- c(1,    1,    0,    0,    1,    0)
-Q1 <- c(0.30, 0.30, 0.40, 0.40, 0.60, 0.60)   # outcome-model risk under treatment
-
-# AIPW estimate of the treated-world mean E[Y(1)]: plug-in plus IPW correction
-aipw_mu1 <- mean(Q1 + (A == 1) / g * (Y - Q1))
-round(aipw_mu1, 2)
-```
-
-The AIPW estimate of a probability comes out far above 1, which is impossible. The unbounded $A/g(W)$ correction, summed over a few enormous weights, has pushed the plug-in outside the parameter space. TMLE folds the same correction into the outcome model on the logit scale, so every updated prediction is `plogis(...)`, a valid probability strictly between 0 and 1. Averaging numbers that each lie in $[0, 1]$ cannot leave $[0, 1]$, so the TMLE substitution estimate stays in range no matter how extreme the propensity scores. That one property is the practical reason to prefer TMLE when overlap is poor.
-
-### When to prefer which
-
-In practice the choice usually comes down to four questions:
-
-- **Is propensity score overlap clean?** If yes, AIPW is fine and takes less code. If no (extreme propensities, small overlap region), prefer TMLE for the boundedness guarantee.
-- **Are you using flexible machine learning?** If yes, prefer CV-TMLE (the most mature ML-aware doubly robust workflow). AIPW with sample splitting, the double machine learning approach, also works, but its tooling is less integrated with the rest of the targeted learning ecosystem.
-- **Do you need to stratify or post-process the estimate?** If yes (e.g., subgroup risk differences, transformations to relative scales), prefer TMLE, whose substitution form lets you re-aggregate $Q^*$ directly.
-- **Is this a quick prototype or a publishable analysis?** AIPW is excellent for prototyping and for a sanity check next to g-computation and IPTW. For published doubly robust estimates, TMLE is the usual choice in the targeted learning literature.
-
----
-
-## Numerical side-by-side on the HAART cohort
-
-Because both estimators target the same EIF on the same data with the same nuisance fits, their point estimates and standard errors should be very close.
-
-```{r}
-#| interactive: true
-# AIPW point estimate and EIF-based SE on the same nuisances
-mu1_aipw <- with(dat, mean( Q1 + ever_haart * (died - Q1) / ps ))
-mu0_aipw <- with(dat, mean( Q0 + (1 - ever_haart) * (died - Q0) / (1 - ps) ))
-aipw_ate <- mu1_aipw - mu0_aipw
-
-# AIPW EIF (uses the un-targeted Q, not Q*)
-H1_raw <- 1 / dat$ps
-H0_raw <- -1 / (1 - dat$ps)
-Q_obs  <- with(dat, ifelse(ever_haart == 1, Q1, Q0))
-H_obs_raw <- with(dat, ifelse(ever_haart == 1, H1_raw, H0_raw))
-EIF_aipw <- H_obs_raw * (dat$died - Q_obs) + dat$Q1 - dat$Q0 - aipw_ate
-aipw_se  <- sqrt(var(EIF_aipw) / nrow(dat))
-
-bind_rows(
-  tibble(Estimator = "AIPW", ATE = aipw_ate, SE = aipw_se,
-         CI_lower = aipw_ate - 1.96 * aipw_se,
-         CI_upper = aipw_ate + 1.96 * aipw_se),
-  tibble(Estimator = "TMLE", ATE = tmle_ate, SE = tmle_se,
-         CI_lower = ci_lower, CI_upper = ci_upper)
-) |> knitr::kable(digits = 4, caption = "AIPW and TMLE on the same HAART data and nuisances")
-```
-
-The two estimates and their standard errors should agree to within roughly the third decimal. They are not identical because AIPW uses the initial $Q$ inside the substitution component while TMLE uses the targeted $Q^*$, and the fluctuation step nudges $Q^*$ away from $Q$ by an amount governed by $\hat\epsilon$. When propensity scores are well-behaved (as they are here), $\hat\epsilon$ is small and so is the gap. When some propensity scores are extreme, $\hat\epsilon$ can grow and the two estimators diverge. That divergence is itself a useful signal that the boundedness and stability advantages of TMLE are starting to matter.
+Cross-fitting is available in the `tmle3` and `drtmle` R packages [@zivich2021crossfit], and @sec-cv-tmle implements CV-TMLE by hand on the HIV cohort.
 
 ---
 
 ## Bias and coverage in repeated samples
 
-A single dataset cannot tell you whether an estimator is trustworthy. The question a methods reader asks is whether the estimator is unbiased across repeated samples, and whether its 95% interval actually contains the truth 95% of the time. The simulation below answers both for the four estimators in this chapter, on the same data-generating process as above: the outcome model is wrong, the treatment model is right.
+A single dataset cannot tell you whether an estimator is trustworthy. The question a methods reader asks is whether the estimator is unbiased across repeated samples, and whether its 95% interval actually contains the truth 95% of the time. The simulation below answers the first question for the four estimators in this chapter, and the second for the three that come with a standard error. It uses the same data-generating process as above: the outcome model is wrong, the treatment model is right.
 
 ```{r}
 #| label: dr-simulation
@@ -524,8 +356,7 @@ sim_once <- function(n = 1000) {
   g  <- pmin(pmax(g, 0.01), 0.99)
   HA <- ifelse(A == 1, 1 / g, -1 / (1 - g))
 
-  psi_g <- mean(Q1 - Q0)                                   # g-computation
-  ic_g  <- (Q1 - Q0) - psi_g
+  psi_g <- mean(Q1 - Q0)                                   # g-computation: no standard error
   psi_i <- mean(A * Y / g - (1 - A) * Y / (1 - g))         # IPTW
   ic_i  <- A * Y / g - (1 - A) * Y / (1 - g) - psi_i
   psi_a <- mean(HA * (Y - QA) + Q1 - Q0)                   # AIPW
@@ -536,7 +367,7 @@ sim_once <- function(n = 1000) {
   ic_t  <- HA * (Y - plogis(qlogis(QA) + eps * HA)) + (Q1s - Q0s) - psi_t
 
   c(psi_g, psi_i, psi_a, psi_t,
-    sd(ic_g), sd(ic_i), sd(ic_a), sd(ic_t)) / c(rep(1, 4), rep(sqrt(n), 4))
+    sd(ic_i), sd(ic_a), sd(ic_t)) / c(rep(1, 4), rep(sqrt(n), 3))
 }
 
 set.seed(99)
@@ -546,16 +377,16 @@ performance <- data.frame(
   Estimator = est_names,
   Bias = colMeans(reps[, 1:4]) - truth,
   `SD of estimates` = apply(reps[, 1:4], 2, sd),
-  Coverage = sapply(1:4, function(j)
-    mean(reps[, j] - 1.96 * reps[, j + 4] <= truth &
-         truth <= reps[, j] + 1.96 * reps[, j + 4])),
+  Coverage = c(NA, sapply(2:4, function(j)       # none for g-computation
+    mean(reps[, j] - 1.96 * reps[, j + 3] <= truth &
+         truth <= reps[, j] + 1.96 * reps[, j + 3]))),
   check.names = FALSE)
 knitr::kable(performance, digits = 4)
 ```
 
 ```{r}
 #| label: fig-dr-coverage
-#| fig-cap: "Bias and 95% interval coverage over 500 replications, with the outcome model misspecified and the treatment model correct. G-computation inherits the outcome model's error, and its intervals never contain the truth. IPTW is nearly unbiased, but its standard error ignores that the propensity score was estimated, so its intervals are too wide and over-cover. AIPW and TMLE use both models and recover the truth; TMLE's coverage is closest to nominal."
+#| fig-cap: "Bias of four estimators, and 95% interval coverage of the three that come with a standard error, over 500 replications, with the outcome model misspecified and the treatment model correct. Plug-in g-computation has no standard error (@sec-gcomputation), so it has no coverage bar. G-computation inherits the outcome model's error. IPTW is nearly unbiased, but its standard error ignores that the propensity score was estimated, so its intervals are too wide and over-cover. AIPW and TMLE use both models and recover the truth, and TMLE's coverage is closest to nominal."
 #| code-fold: true
 long <- rbind(
   data.frame(Estimator = factor(est_names, levels = est_names),
@@ -563,7 +394,7 @@ long <- rbind(
              panel = "Bias in the risk difference"),
   data.frame(Estimator = factor(est_names, levels = est_names),
              value = performance$Coverage, ref = 0.95,
-             panel = "95% confidence interval coverage"))
+             panel = "95% confidence interval coverage")[-1, ])   # no g-computation row
 long$panel <- factor(long$panel, levels = c("Bias in the risk difference",
                                             "95% confidence interval coverage"))
 
@@ -574,7 +405,7 @@ ggplot(long, aes(Estimator, value)) +
                                sprintf("%+.3f", value),
                                sprintf("%.0f%%", 100 * value))),
             vjust = -0.5, size = 3.1) +
-  facet_wrap(~panel, scales = "free_y") +
+  facet_wrap(~panel, scales = "free") +
   scale_y_continuous(expand = expansion(mult = c(0.05, 0.18))) +
   labs(x = NULL, y = NULL) +
   theme_minimal()
@@ -582,7 +413,211 @@ ggplot(long, aes(Estimator, value)) +
 
 Read the left panel of @fig-dr-coverage first. G-computation overstates the risk difference by `r round(100 * performance$Bias[1] / truth)`% of its true value, because a misspecified outcome model is the only thing it has. IPTW, using the correct treatment model, is close to unbiased. AIPW and TMLE use both and land closest.
 
-The right panel is the part that matters for a reported result. G-computation's interval contains the truth in none of the 500 replications: the point estimate is wrong and the plug-in standard error has no way to know it. IPTW over-covers, because the Horvitz-Thompson influence function ignores that the propensity score was estimated, which makes the interval conservative. TMLE covers at close to the nominal rate. Double robustness is what protected the point estimate. The efficient influence function is what made the interval valid.
+The right panel is the part that matters for a reported result. G-computation is missing from it because the plug-in comes with no standard error (@sec-gcomputation). Its larger problem is bias, which is `r round(performance$Bias[1] / performance[["SD of estimates"]][1], 1)` times the standard deviation of its estimates across replications, so even an interval of the correct width, centered on its estimate, would almost never contain the truth. IPTW over-covers, because the Horvitz-Thompson influence function ignores that the propensity score was estimated, which makes the interval conservative. TMLE covers at close to the nominal rate. Double robustness is what protected the point estimate. The efficient influence function is what made the interval valid.
+
+---
+
+## AIPW: The one-step doubly robust estimator
+
+AIPW is a *one-step* estimator. It begins with the g-computation estimate (the mean of $Q(1, W) - Q(0, W)$) and *adds* an explicit correction term derived from the EIF. The two counterfactual means are:
+
+$$
+\hat{\mu}_1 = \frac{1}{n} \sum_i \left[ Q(1, W_i) + \frac{A_i}{g(W_i)} \big(Y_i - Q(1, W_i)\big) \right]
+$$
+
+$$
+\hat{\mu}_0 = \frac{1}{n} \sum_i \left[ Q(0, W_i) + \frac{1 - A_i}{1 - g(W_i)} \big(Y_i - Q(0, W_i)\big) \right]
+$$
+
+ATE = $\hat{\mu}_1 - \hat{\mu}_0$
+
+The first term, $Q(a, W_i)$, is the outcome-model prediction, which is the g-computation ingredient. The second term is an IPW-weighted residual that corrects any bias in the outcome model. If $Q$ is correct, the residuals average to zero and the correction vanishes, so we recover g-computation. If $Q$ is wrong but $g$ is correct, the IPW correction fixes the bias, so we recover IPTW-style behavior.
+
+Because both estimators target the same EIF on the same data with the same nuisance fits, their point estimates and standard errors should be very close.
+
+```{r}
+#| interactive: true
+# AIPW point estimate and EIF-based SE on the same nuisances
+mu1_aipw <- with(dat, mean( Q1 + haart * (died - Q1) / ps ))
+mu0_aipw <- with(dat, mean( Q0 + (1 - haart) * (died - Q0) / (1 - ps) ))
+aipw_ate <- mu1_aipw - mu0_aipw
+
+# AIPW EIF (uses the un-targeted Q, not Q*)
+H1_raw <- 1 / dat$ps
+H0_raw <- -1 / (1 - dat$ps)
+Q_obs  <- with(dat, ifelse(haart == 1, Q1, Q0))
+H_obs_raw <- with(dat, ifelse(haart == 1, H1_raw, H0_raw))
+EIF_aipw <- H_obs_raw * (dat$died - Q_obs) + dat$Q1 - dat$Q0 - aipw_ate
+aipw_se  <- sqrt(var(EIF_aipw) / nrow(dat))
+
+bind_rows(
+  tibble(Estimator = "AIPW", ATE = aipw_ate, SE = aipw_se,
+         CI_lower = aipw_ate - 1.96 * aipw_se,
+         CI_upper = aipw_ate + 1.96 * aipw_se),
+  tibble(Estimator = "TMLE", ATE = tmle_ate, SE = tmle_se,
+         CI_lower = ci_lower, CI_upper = ci_upper)
+) |> knitr::kable(digits = 4, caption = "AIPW and TMLE on the HIV cohort, with the same nuisance fits")
+```
+
+The two estimates are not identical because AIPW uses the initial $Q$ inside the substitution component while TMLE uses the targeted $Q^*$, and the fluctuation step nudges $Q^*$ away from $Q$ by an amount governed by $\hat\epsilon$.
+
+The practical difference between the two is **boundedness**. When some propensity scores are near 0 or 1, the AIPW correction term $\frac{A}{g(W)}(Y - Q(1,W))$ can be large in magnitude and same-signed across many observations. Add it to the g-computation plug-in and you can get probability estimates above 1 or below 0, or risk-difference estimates outside $[-1, 1]$.
+
+The next example is deliberately small and extreme, so the mechanism is visible. Two treated patients had a propensity score of only $0.02$ (they looked very unlikely to be treated) and did have the outcome, so their inverse-probability weights are enormous.
+
+```{r}
+g  <- c(0.02, 0.02, 0.50, 0.50, 0.98, 0.98)
+A  <- c(1,    1,    1,    0,    1,    0)
+Y  <- c(1,    1,    0,    0,    1,    0)
+Q1 <- c(0.30, 0.30, 0.40, 0.40, 0.60, 0.60)   # outcome-model risk under treatment
+
+# AIPW estimate of the treated-world mean E[Y(1)]: plug-in plus IPW correction
+aipw_mu1 <- mean(Q1 + (A == 1) / g * (Y - Q1))
+round(aipw_mu1, 2)
+```
+
+The AIPW estimate of a probability comes out far above 1, which is impossible. The unbounded $A/g(W)$ correction, summed over a few enormous weights, has pushed the plug-in outside the parameter space. TMLE folds the same correction into the outcome model on the logit scale, so every updated prediction is `plogis(...)`, a valid probability strictly between 0 and 1. Averaging numbers that each lie in $[0, 1]$ cannot leave $[0, 1]$, so the TMLE substitution estimate stays in range no matter how extreme the propensity scores. That one property is the practical reason to prefer TMLE when overlap is poor.
+
+---
+
+## TMLE in a randomized trial {#sec-tmle-rct}
+
+In a randomized trial the treatment mechanism is known: the protocol sets each patient's probability of allocation to each arm, for example one half. The propensity score is then correct by design, and double robustness gives a strong guarantee. TMLE is consistent for the average treatment effect whatever the outcome model, even a badly misspecified one [@moore2009tmle].
+
+The outcome model no longer has confounding to remove, because randomization has removed it. Its job in a trial is precision. When baseline covariates predict the outcome, an outcome model that uses them accounts for part of the variation in the outcome, and the estimated treatment effect has a smaller standard error than the unadjusted difference in means. A trial can then reach the same power with fewer patients [@moore2009tmle; @williams2022precision]. How much precision the adjustment gains depends on how strongly the covariates predict the outcome. The target does not change. TMLE still estimates the marginal risk difference, the same estimand as the unadjusted comparison, while the treatment coefficient of a logistic regression with covariates is a conditional odds ratio, a different quantity (@sec-regression-vs-causal).
+
+Regulators accept covariate adjustment of this kind. The US Food and Drug Administration's 2023 guidance on covariate adjustment allows a trial's primary analysis to estimate an unconditional treatment effect with an adjusted estimator, provided the procedure is specified before any unblinding [cite: FDA CDER and CBER, May 2023, Adjusting for Covariates in Randomized Clinical Trials for Drugs and Biological Products, final guidance, https://www.fda.gov/media/148910/download]. The guidance does not address machine-learning methods for covariate adjustment, so a TMLE that uses Super Learner rests on the published evidence for it [@moore2009tmle; @williams2022precision]. Its covariates and learner library belong in the statistical analysis plan, like any other analysis choice. @sec-digital-twins carries the idea further, with a prediction of each patient's outcome built from historical data and used as a covariate.
+
+## Software implementation (R)
+
+In practice you will usually use the `tmle` package [@gruber2012tmlepackage], which handles the full pipeline internally: Super Learner for both nuisance functions, the fluctuation step, and inference from the influence function. Three of its defaults differ from the choices we made in the hand-coded version: it cross-validates the initial outcome fit (`cvQinit = TRUE`), screens the propensity-score covariates for association with the outcome (`prescreenW.g = TRUE`), and bounds the propensity score away from 0 and 1 at $5/(\sqrt{n}\log n)$. It does not cross-fit the propensity score, and its intervals remain valid when the Super Learner library is not too aggressive, that is, when its learners meet the Donsker condition of @sec-cross-fitting. For accessible introductions to the `tmle` package in applied settings, see @hoffman2020tmle and @talbot2025tmle.
+
+Does double robustness actually hold when one nuisance model is wrong? The code below checks that with the package, on simulated data whose confounder-outcome relationship is nonlinear and whose true ATE is 0.5. It misspecifies one nuisance model at a time: first the propensity score, then the outcome model, then neither.
+
+```{r}
+#| code-fold: true
+#| warning: false
+#| message: false
+set.seed(1)
+n <- 1000
+W <- rnorm(n)
+A <- rbinom(n, 1, plogis(0.3 * W + 0.2 * W^2))
+Y <- 0.5 * A + sin(W) + rnorm(n, sd = 0.3)  # true ATE = 0.5
+
+if (requireNamespace("tmle", quietly = TRUE)) {
+  library(tmle)
+
+  ## Scenario A: correct Q model, misspecified g (intercept only)
+  fit_a <- tmle(Y = Y, A = A, W = data.frame(W = W),  # <1>
+                Q.SL.library = c("SL.glm", "SL.earth"),  # <2>
+                g.SL.library  = "SL.mean")
+  cat("Scenario A (correct Q, wrong g):", round(fit_a$estimates$ATE$psi, 3), "\n")
+
+  ## Scenario B: misspecified Q (intercept only), correct g
+  fit_b <- tmle(Y = Y, A = A, W = data.frame(W = W),
+                Q.SL.library = "SL.mean",
+                g.SL.library  = c("SL.glm", "SL.earth"))
+  cat("Scenario B (wrong Q, correct g):", round(fit_b$estimates$ATE$psi, 3), "\n")
+
+  ## Scenario C: both reasonably specified
+  fit_c <- tmle(Y = Y, A = A, W = data.frame(W = W),
+                Q.SL.library = c("SL.glm", "SL.earth"),
+                g.SL.library  = c("SL.glm", "SL.earth"))
+  cat("Scenario C (both correct):      ", round(fit_c$estimates$ATE$psi, 3), "\n")
+  cat("95% CI:", round(fit_c$estimates$ATE$CI, 3), "\n")
+} else {
+  message("Install the 'tmle' package:  install.packages('tmle')")
+}
+```
+1. `tmle()` from the `tmle` package automates all of the TMLE steps above; `W` must be a `data.frame` (not a matrix or bare vector)
+2. `Q.SL.library`: the Super Learner library for the outcome model $E[Y \mid A, W]$; `SL.earth` adds multivariate adaptive regression splines to capture nonlinearity in the outcome
+
+The first two runs each get exactly one nuisance model right, and both recover an estimate near the true 0.5. The third run, with both models reasonably specified, adds the confidence interval, which should contain 0.5. Consistency needed only one model to be right. Efficiency needs both.
+
+### TMLE on the HIV cohort
+
+We now fit TMLE to the HIV cohort, with the recommended library of @sec-superlearner for both the outcome model and the propensity score.
+
+```{r}
+#| label: tmle-haart-library
+#| cache: true
+#| warning: false
+#| message: false
+library(tmle)
+SL_lib <- c("SL.glm", "SL.glm.interaction", "SL.earth",
+            "SL.glmnet", "SL.ranger", "SL.mean")
+W_haart <- as.data.frame(dat[, c("age", "sex", "cd4_sqrt_baseline")])
+
+set.seed(2026)
+fit_haart <- tmle(Y = dat$died, A = dat$haart, W = W_haart, family = "binomial",
+                  Q.SL.library = SL_lib, g.SL.library = SL_lib)
+ate_haart <- fit_haart$estimates$ATE   # average treatment effect
+att_haart <- fit_haart$estimates$ATT   # effect in the treated
+knitr::kable(data.frame(
+  Estimand = c("Average treatment effect", "Effect in the treated"),
+  Estimate = c(ate_haart$psi, att_haart$psi),
+  CI_lower = c(ate_haart$CI[1], att_haart$CI[1]),
+  CI_upper = c(ate_haart$CI[2], att_haart$CI[2])), digits = 3)
+```
+
+The estimated average treatment effect is `r sprintf("%.3f", ate_haart$psi)` (95% CI: `r sprintf("%.3f", ate_haart$CI[1])`, `r sprintf("%.3f", ate_haart$CI[2])`), a lower five-year risk of death if everyone rather than no one started HAART at seroconversion. The same fit returns the effect in the treated, the average effect among the patients who did start HAART, $E[Y(1) - Y(0) \mid A = 1]$ (@sec-roadmap): `r sprintf("%.3f", att_haart$psi)` (95% CI: `r sprintf("%.3f", att_haart$CI[1])`, `r sprintf("%.3f", att_haart$CI[2])`). The reduction in risk is larger in the treated, because the patients who started HAART had lower CD4 counts and so a higher risk of death without it.
+
+### Cross-fitted TMLE with `lmtp`
+
+`tmle()` cross-fits the outcome model only. The `lmtp` package cross-fits both nuisance models, and Part III uses it for treatments that change over time (@sec-applied-lmtp). For a treatment decided once, the static interventions `static_binary_on` and `static_binary_off` set everyone's treatment to 1 and to 0.
+
+```{r}
+#| label: lmtp-haart-crossfit
+#| cache: true
+#| warning: false
+#| message: false
+library(lmtp)
+d_lmtp <- as.data.frame(dat[, c("age", "sex", "cd4_sqrt_baseline", "haart", "died")])
+
+set.seed(2026)
+fit_on <- lmtp_tmle(d_lmtp, trt = "haart", outcome = "died",
+                    baseline = c("age", "sex", "cd4_sqrt_baseline"),
+                    shift = static_binary_on,   # everyone starts HAART
+                    mtp = FALSE,                # static: ignores the natural treatment
+                    outcome_type = "binomial",
+                    learners_outcome = SL_lib, learners_trt = SL_lib,
+                    folds = 5)                  # cross-fitting with five folds
+fit_off <- lmtp_tmle(d_lmtp, trt = "haart", outcome = "died",
+                     baseline = c("age", "sex", "cd4_sqrt_baseline"),
+                     shift = static_binary_off, # no one starts HAART
+                     mtp = FALSE,
+                     outcome_type = "binomial",
+                     learners_outcome = SL_lib, learners_trt = SL_lib,
+                     folds = 5)
+ct_haart <- lmtp_contrast(fit_on, ref = fit_off)
+# risk if everyone starts (shift), risk if no one starts (ref), and their difference
+knitr::kable(ct_haart$estimates[, c("shift", "ref", "estimate", "std.error",
+                                    "conf.low", "conf.high")], digits = 3)
+```
+
+`lmtp_contrast()` takes the difference between the two risks: `r sprintf("%.3f", ct_haart$estimates$estimate)` (95% CI: `r sprintf("%.3f", ct_haart$estimates$conf.low)`, `r sprintf("%.3f", ct_haart$estimates$conf.high)`). With five folds, each patient's nuisance predictions come from fits to the other four folds, so the standard error no longer relies on the Donsker condition, which flexible learners such as random forests can violate (@sec-cross-fitting).
+
+```{r}
+#| include: false
+# Saved for the table of estimates in @sec-case-study-synthesis
+dir.create("_data/results", showWarnings = FALSE)
+saveRDS(
+  data.frame(
+    section   = "sec-doubly-robust-tmle",
+    estimator = c("AIPW, logistic regression", "TMLE, logistic regression",
+                  "TMLE, Super Learner", "TMLE, Super Learner",
+                  "Cross-fitted TMLE, Super Learner"),
+    estimand  = c("ate", "ate", "ate", "att", "ate"),
+    estimate  = c(aipw_ate, tmle_ate, ate_haart$psi, att_haart$psi,
+                  ct_haart$estimates$estimate),
+    lower     = c(aipw_ate - 1.96 * aipw_se, ci_lower, ate_haart$CI[1], att_haart$CI[1],
+                  ct_haart$estimates$conf.low),
+    upper     = c(aipw_ate + 1.96 * aipw_se, ci_upper, ate_haart$CI[2], att_haart$CI[2],
+                  ct_haart$estimates$conf.high)
+  ),
+  "_data/results/02-03-doubly-robust-tmle.rds"
+)
+```
 
 ---
 
@@ -593,15 +628,10 @@ The right panel is the part that matters for a reported result. G-computation's 
 
 - AIPW and TMLE both solve the EIF estimating equation for the ATE. Both are doubly robust and, when both nuisance models are consistent and converge fast enough, achieve the semiparametric efficiency bound
 - AIPW adds the EIF correction to g-computation, giving a sum, while TMLE targets $Q$ into $Q^*$ and then substitutes, giving a plug-in
-- The substitution form gives TMLE bounded predictions, plug-in interpretability, and a natural fit with Super Learner and CV-TMLE
+- The substitution form gives TMLE bounded predictions and a natural fit with Super Learner and CV-TMLE
 - AIPW takes less code and is equally valid when propensity scores are well-behaved; TMLE is the usual choice when machine learning is used or propensity scores are extreme
-- Inference for both rests on the same EIF, so their standard errors share the same theoretical justification
+- Inference for both rests on the same EIF. The standard error is valid when both nuisance models are consistent, and with flexible learners it also needs cross-fitting
 :::
-
-```{r}
-#| interactive: true
-sessionInfo()
-```
 
 ---
 
@@ -628,70 +658,8 @@ Yes, and this is the *structural* reason TMLE is usually preferred for bounded o
 
 </details>
 
-<details>
-<summary><strong>Q4. Will AIPW and TMLE always give similar answers in practice?</strong></summary>
-
-In large samples on data with well-behaved propensity scores, and with both nuisance models consistent, yes: they share the same asymptotic distribution and the same EIF-based standard errors. Visible disagreement between the two estimates usually has one of three causes:
-
-1. Some propensity scores are near 0 or 1, so the AIPW correction is large and the fluctuation parameter $\hat\epsilon$ is non-trivial.
-2. One nuisance function is much more wrong than the other, so the boundedness behavior matters.
-3. The sample is small, and the estimators' finite-sample distributions have not yet settled onto the asymptotic one.
-
-A meaningful AIPW versus TMLE gap is therefore a useful diagnostic, not a contradiction.
-
-</details>
-
----
-
-### Software implementation (R)
-
-Does double robustness actually hold when one nuisance model is wrong? The code below checks that with the `tmle` package [@gruber2012tmlepackage], on simulated data whose confounder-outcome relationship is nonlinear and whose true ATE is 0.5. It misspecifies one nuisance model at a time: first the propensity score, then the outcome model, then neither. If double robustness holds, the first two estimates should still land near 0.5, and the third should be the most precise. For accessible introductions to the `tmle` package in applied settings, see @hoffman2020tmle and @talbot2025tmle.
-
-```{r}
-#| code-fold: true
-#| warning: false
-#| message: false
-set.seed(1)
-n <- 1000
-W <- rnorm(n)
-A <- rbinom(n, 1, plogis(0.3 * W + 0.2 * W^2))
-Y <- 0.5 * A + sin(W) + rnorm(n, sd = 0.3)  # true ATE = 0.5
-
-if (requireNamespace("tmle", quietly = TRUE)) {
-  library(tmle)
-
-  ## Scenario A: correct Q model, misspecified g (intercept only)
-  fit_a <- tmle(Y = Y, A = A, W = data.frame(W = W),  # <1>
-                Q.SL.library = c("SL.glm", "SL.earth"),  # <2>
-                g.SL.library  = "SL.mean")               # <3>
-  cat("Scenario A (correct Q, wrong g):", round(fit_a$estimates$ATE$psi, 3), "\n")
-
-  ## Scenario B: misspecified Q (intercept only), correct g
-  fit_b <- tmle(Y = Y, A = A, W = data.frame(W = W),
-                Q.SL.library = "SL.mean",                # <4>
-                g.SL.library  = c("SL.glm", "SL.earth"))
-  cat("Scenario B (wrong Q, correct g):", round(fit_b$estimates$ATE$psi, 3), "\n")
-
-  ## Scenario C: both reasonably specified
-  fit_c <- tmle(Y = Y, A = A, W = data.frame(W = W),
-                Q.SL.library = c("SL.glm", "SL.earth"),
-                g.SL.library  = c("SL.glm", "SL.earth"))
-  cat("Scenario C (both correct):      ", round(fit_c$estimates$ATE$psi, 3), "\n")
-  cat("95% CI:", round(fit_c$estimates$ATE$CI, 3), "\n")
-} else {
-  message("Install the 'tmle' package:  install.packages('tmle')")
-}
-```
-1. `tmle()` from the `tmle` package automates all of the TMLE steps above; `W` must be a `data.frame` (not a matrix or bare vector)
-2. `Q.SL.library`: the Super Learner library for the outcome model $E[Y \mid A, W]$; `SL.earth` adds multivariate adaptive regression splines to capture nonlinearity in the outcome
-3. `g.SL.library = "SL.mean"`: deliberately misspecified propensity score from an intercept-only model (predicts the marginal mean treatment probability for everyone); this tests whether TMLE remains consistent when Q is correct but g is wrong
-4. `Q.SL.library = "SL.mean"`: deliberately misspecified outcome model; tests whether TMLE remains consistent when g is correct but Q is wrong; both Scenarios A and B should give estimates close to the true ATE = 0.5
-
-The first two runs each get exactly one nuisance model right, and both recover an estimate near the true 0.5. That is double robustness doing its work: one correct model was enough each time. The third run, with both models reasonably specified, adds the confidence interval, which should contain 0.5. Consistency needed only one model to be right. Efficiency needs both.
-
-
 ---
 
 ### What comes next
 
-Both estimators lean on an outcome model and a propensity model, and the quality of those fits feeds straight through to the estimate. @sec-superlearner replaces the single logistic regression used here with an ensemble that chooses among many candidate models by cross-validation, which is what makes nuisance estimation flexible without committing to one parametric form.
+Every analysis so far has used a binary outcome, death within five years, observed for every patient. In most cohorts some patients leave the study before the outcome can be observed. @sec-tte-competing adds censoring, time-to-event outcomes, and competing risks to the estimators of this part. @sec-advanced-tmle, an appendix, implements cross-validated TMLE and adds collaborative TMLE for unstable propensity scores.

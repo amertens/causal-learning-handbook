@@ -1,0 +1,471 @@
+---
+format: html
+---
+
+# Super Learner by Hand, Metalearners, and Custom Libraries {#sec-superlearner-by-hand}
+
+This appendix extends @sec-superlearner. It codes the Super Learner algorithm one step at a time, compares the result with the `SuperLearner` package, explains the metalearner and the loss function it minimizes, and shows how to customize the learner library. The code below first recreates the simulated data of that chapter, so that the appendix runs on its own.
+
+```{r}
+#| interactive: true
+#| code-fold: true
+library(tidyverse)
+
+set.seed(2026)
+n <- 2000
+
+dat <- tibble(
+  id = 1:n,
+  age   = rnorm(n, 65, 10),
+  bmi   = rnorm(n, 28, 5),
+  sbp   = rnorm(n, 135, 20),
+  smoker = rbinom(n, 1, 0.25),
+  cvd   = rbinom(n, 1, plogis(-2 + 0.04 * (age - 60) + 0.3 * smoker))
+)
+
+# True outcome: nonlinear with interactions
+dat <- dat %>%
+  mutate(
+    # Complex nuisance function (imagine this is E[Y | W])
+    mu_true = -3 + 0.05 * (age - 60) + 0.03 * bmi +
+              0.5 * cvd + 0.3 * smoker +
+              0.02 * (age - 60) * cvd +           # interaction
+              sin(sbp / 30) +                       # nonlinearity
+              0.001 * (age - 60)^2,                 # quadratic
+    y = rbinom(n, 1, plogis(mu_true))
+  )
+
+# Covariates matrix for modeling
+W <- dat %>% select(age, bmi, sbp, smoker, cvd)
+Y <- dat$y
+```
+
+---
+
+## Hand-coding Super Learner from scratch
+
+Before reaching for a package, let's implement Super Learner ourselves. This leaves nothing about the algorithm hidden.
+
+### Define candidate learners
+
+Each learner is a function that takes training data and returns a fitted model, plus a predict method. We wrap four algorithms in a consistent interface.
+
+```{r}
+#| message: false
+#| warning: false
+
+# Learner 1: Simple logistic regression (main terms only)
+fit_glm <- function(Y_train, X_train) {
+  df <- as.data.frame(X_train)
+  df$Y <- Y_train
+  glm(Y ~ ., family = binomial, data = df)
+}
+predict_glm <- function(model, X_new) {
+  predict(model, newdata = as.data.frame(X_new), type = "response")
+}
+
+# Learner 2: Intercept-only model (benchmark)
+fit_mean <- function(Y_train, X_train) {
+  list(p = mean(Y_train))
+}
+predict_mean <- function(model, X_new) {
+  rep(model$p, nrow(X_new))
+}
+
+# Learner 3: LASSO via glmnet
+library(glmnet)
+fit_lasso <- function(Y_train, X_train) {
+  cv.glmnet(as.matrix(X_train), Y_train,
+            family = "binomial", alpha = 1, nfolds = 5)
+}
+predict_lasso <- function(model, X_new) {
+  as.numeric(predict(model, newx = as.matrix(X_new),
+                     s = "lambda.min", type = "response"))
+}
+
+# Learner 4: Random forest via ranger
+library(ranger)
+fit_rf <- function(Y_train, X_train) {
+  df <- as.data.frame(X_train)
+  df$Y <- factor(Y_train)
+  ranger(Y ~ ., data = df, probability = TRUE, num.trees = 500)
+}
+predict_rf <- function(model, X_new) {
+  predict(model, data = as.data.frame(X_new))$predictions[, "1"]
+}
+```
+
+### Create cross-validation folds
+
+The folds decide which observations each candidate is trained on and which are held out to score it. We use ten, assigned at random.
+
+```{r}
+#| interactive: true
+V <- 10  # number of folds
+fold_ids <- sample(rep(1:V, length.out = n))
+
+table(fold_ids)
+```
+
+### Generate cross-validated predictions
+
+This is the core of the algorithm: for each fold, train on the remaining data and predict on the held-out fold.
+
+```{r}
+# Collect learner info
+learners <- list(
+  list(name = "GLM",    fit = fit_glm,   predict = predict_glm),
+  list(name = "Mean",   fit = fit_mean,   predict = predict_mean),
+  list(name = "LASSO",  fit = fit_lasso,  predict = predict_lasso),
+  list(name = "RF",     fit = fit_rf,     predict = predict_rf)
+)
+
+K <- length(learners)
+
+# Matrix to hold cross-validated predictions: n x K
+Z <- matrix(NA, nrow = n, ncol = K)
+colnames(Z) <- sapply(learners, \(l) l$name)
+
+for (v in 1:V) {
+  # Define training and validation sets
+  train_idx <- fold_ids != v
+  valid_idx <- fold_ids == v
+
+  Y_train <- Y[train_idx]
+  X_train <- W[train_idx, ]
+  X_valid <- W[valid_idx, ]
+
+  for (k in seq_along(learners)) {
+    # Fit on training data
+    model_k <- learners[[k]]$fit(Y_train, X_train)
+    # Predict on validation data
+    Z[valid_idx, k] <- learners[[k]]$predict(model_k, X_valid)
+  }
+}
+```
+
+Let's inspect the cross-validated predictions.
+
+```{r}
+head(Z)
+```
+
+Every prediction in the matrix $\mathbf{Z}$ was made when the corresponding observation was *held out* of training, which is what makes the comparison across learners fair. Had we used in-sample predictions, a flexible learner like random forest would look artificially good because it can memorize the training data.
+
+### Evaluate each learner's cross-validated risk
+
+Before combining them, we ask how well each learner predicts on its own. Its cross-validated risk is the average loss of its out-of-fold predictions, the standard criterion for comparing candidates [@dudoit2005asymptotics; @zheng2010cvtmle]. We compute it under two losses.
+
+```{r}
+# Cross-validated MSE (Brier score for binary outcomes)
+cv_risk <- colMeans((Y - Z)^2)
+cv_risk
+
+# Cross-validated log-likelihood (negative)
+cv_logloss <- -colMeans(Y * log(pmax(Z, 1e-10)) +
+                        (1 - Y) * log(pmax(1 - Z, 1e-10)))
+cv_logloss
+```
+
+```{r}
+tibble(
+  Learner = names(cv_risk),
+  `CV MSE (Brier)` = round(cv_risk, 4),
+  `CV Log-Loss` = round(cv_logloss, 4)
+) %>%
+  arrange(`CV MSE (Brier)`)
+```
+
+Lower risk means better predictions, under either loss. The **Brier score** is the mean squared error (MSE) applied to a binary outcome. It is 0 for perfect predictions and 0.25 for the uninformative constant (0.5) predictor, and a model that is confidently wrong on every observation reaches the worst possible value of 1. Log-loss (the average negative log-likelihood) penalizes confident wrong predictions more heavily, which makes it the preferred metric when well-calibrated probabilities (predicted probabilities that match the observed event rates) matter. That is our situation in causal inference, where we need accurate estimates of $P(A = 1 \mid W)$ and $E[Y \mid A, W]$.
+
+### Fit the metalearner (non-negative least squares)
+
+The metalearner chooses the weights that combine the candidates. We use **non-negative least squares**: minimize $\sum_i (Y_i - \sum_k \alpha_k Z_{ik})^2$ subject to $\alpha_k \geq 0$. In plain terms, this finds the combination of learners that best predicts the outcome, with the constraint that no learner can receive a negative weight. The constraint is there for stability. Without it, candidates whose predictions are highly correlated with each other can receive large positive and negative weights that cancel out, which makes the ensemble unstable.
+
+```{r}
+#| code-fold: true
+library(nnls)
+
+nnls_fit <- nnls(Z, Y)
+alpha_raw <- coef(nnls_fit)
+
+# Normalize so weights sum to 1
+alpha <- alpha_raw / sum(alpha_raw)
+names(alpha) <- colnames(Z)
+round(alpha, 4)
+```
+
+These are the Super Learner weights. Each weight tells you how much the ensemble relies on that learner.
+
+### Refit on full data and form the ensemble
+
+The ensemble we apply to new observations combines the weights with each candidate refit on all of the data.
+
+```{r}
+# Refit each learner on the full dataset
+full_models <- lapply(learners, function(l) l$fit(Y, W))
+
+# Get full-data predictions from each learner
+full_preds <- sapply(seq_along(learners), function(k) {
+  learners[[k]]$predict(full_models[[k]], W)
+})
+colnames(full_preds) <- colnames(Z)
+
+# Super Learner predictions: weighted combination
+sl_predictions <- full_preds %*% alpha
+
+head(sl_predictions)
+```
+
+### Compare the ensemble to individual learners
+
+Does the combination predict better than any single candidate?
+
+```{r}
+# Cross-validated predictions from the SL ensemble
+sl_cv_preds <- Z %*% alpha
+
+results <- tibble(
+  Learner = c(colnames(Z), "Super Learner"),
+  `CV MSE` = c(cv_risk, mean((Y - sl_cv_preds)^2)),
+  `CV Log-Loss` = c(
+    cv_logloss,
+    -mean(Y * log(pmax(sl_cv_preds, 1e-10)) +
+          (1 - Y) * log(pmax(1 - sl_cv_preds, 1e-10)))
+  )
+) %>%
+  mutate(across(where(is.numeric), \(x) round(x, 4)))
+
+results
+```
+
+Asymptotically, and often in practice, the Super Learner's cross-validated risk is at least as good as the best individual learner's. The combination can draw on each algorithm where that algorithm predicts well, and poorly performing learners receive near-zero weight. This particular table, though, is optimistic by construction: the ensemble's cross-validated risk here is computed from the same out-of-fold predictions that were used to fit the metalearner weights, so it favors the Super Learner. A fair comparison between the Super Learner and its candidates needs an additional outer layer of cross-validation, which `CV.SuperLearner` provides (we use it in @sec-superlearner).
+
+---
+
+## Comparing the hand-coded weights with the `SuperLearner` package
+
+The `SuperLearner()` call of @sec-superlearner automates the steps above, and that chapter explains each argument.
+
+```{r}
+library(SuperLearner)
+
+set.seed(2026)
+
+X_df <- as.data.frame(W)
+
+SL_lib <- c("SL.glm",      # logistic regression
+            "SL.mean",     # intercept-only benchmark
+            "SL.glmnet",   # LASSO / elastic net
+            "SL.ranger")   # random forest
+
+sl_fit <- SuperLearner(
+  Y = Y,
+  X = X_df,
+  family = binomial(),
+  SL.library = SL_lib,
+  method = "method.NNLS",
+  cvControl = list(V = 5L)
+)
+
+sl_fit
+```
+
+@tbl-sl-weights compares the package output to our hand-coded version.
+
+```{r}
+#| label: tbl-sl-weights
+#| tbl-cap: "Super Learner weights by candidate learner from the hand-coded implementation (10-fold cross-validation) and the `SuperLearner` package (5-fold cross-validation), both with the non-negative least squares metalearner on the same 2,000 simulated observations."
+tibble(
+  Learner = c("GLM", "Mean", "LASSO", "RF"),
+  `Hand-coded weight` = round(alpha, 4),
+  `Package weight` = round(coef(sl_fit), 4)
+)
+```
+
+The two fits use the same four candidates, the same data, and the same non-negative least squares metalearner. They differ in the number of folds (10 by hand, 5 in the package call), in the fold assignments, and in implementation details, so the weights may differ slightly while the pattern stays similar.
+
+---
+
+## The metalearner and its loss function
+
+The metalearner combines the candidates, and the loss function it minimizes is what defines "best prediction." The two are really one choice: picking a loss function tells the metalearner how to weight the candidates. Different problems call for different losses.
+
+The metalearner we used by hand was **non-negative least squares**, which minimizes squared error subject to non-negative weights:
+
+$$
+\hat{\alpha} = \arg\min_{\alpha \geq 0} \sum_{i=1}^{n} \left(Y_i - \sum_{k=1}^{K} \alpha_k Z_{ik}\right)^2
+$$
+
+For binary outcomes we often prefer to optimize the log-likelihood instead:
+
+$$
+\hat{\alpha} = \arg\min_{\alpha \geq 0} -\sum_{i=1}^{n} \left[ Y_i \log\left(\sum_k \alpha_k Z_{ik}\right) + (1 - Y_i) \log\left(1 - \sum_k \alpha_k Z_{ik}\right) \right]
+$$
+
+This criterion rewards calibration, and calibration is what we want when the predictions feed into propensity scores or outcome regressions for causal inference. A third option, the **area under the receiver operating characteristic curve (AUC)**, also called the c-statistic, rewards correct ranking of patients rather than calibration.
+
+### Mean squared error (Brier score)
+
+- Default for `method = "method.NNLS"`
+- Appropriate for continuous outcomes
+- Also valid for binary outcomes (Brier score), but does not emphasize calibration as strongly as log-likelihood
+
+### Negative log-likelihood (binomial deviance)
+
+- Natural choice for binary outcomes when **probability calibration** matters
+- Strongly penalizes confident but wrong predictions
+- Recommended for nuisance functions in causal inference (both propensity scores and binary outcome regressions)
+
+Refitting the same library with the log-likelihood metalearner shows how much the weights depend on the loss function.
+
+```{r}
+sl_loglik <- SuperLearner(
+  Y = Y,
+  X = X_df,
+  family = binomial(),
+  SL.library = SL_lib,
+  method = "method.NNloglik",  # <1>
+  cvControl = list(V = 5L)
+)
+
+sl_loglik
+```
+1. `"method.NNloglik"` optimizes the metalearner weights by minimizing negative log-likelihood rather than squared error; this penalizes overconfident wrong predictions more heavily, producing better-calibrated probabilities; use this for all binary nuisance functions (outcome regressions and propensity scores) in targeted maximum likelihood estimation (TMLE) and augmented inverse probability weighting (AIPW)
+
+### AUC (rank loss)
+
+- Optimizes **discrimination** (ability to rank high-risk above low-risk)
+- Does *not* ensure calibrated probabilities
+- Useful for building risk scores or diagnostic classifiers, but not recommended as the primary loss for nuisance estimation in causal inference
+
+The call below sets the AUC metalearner. It is not run here.
+
+```{r}
+#| eval: false
+library(cvAUC)
+
+sl_auc <- SuperLearner(
+  Y = Y,
+  X = X_df,
+  family = binomial(),
+  SL.library = SL_lib,
+  method = "method.AUC"
+)
+```
+
+### Practical guidance for causal inference
+
+:::{.callout-important}
+## Metalearner choice for causal inference
+
+When Super Learner predictions feed into TMLE or AIPW, we need well-calibrated *probabilities*, not just good rankings. Log-likelihood metalearners penalize overconfident wrong predictions, such as a predicted probability of 0.99 for a patient whose outcome is 0. That penalty helps keep the propensity scores and outcome predictions from taking values that destabilize the estimator downstream. An analyst would see that instability as extreme inverse probability of treatment weighting (IPTW) weights or an erratic TMLE fluctuation step. AUC-based metalearners optimize rankings but may produce poorly calibrated probabilities. Use them for classification, not for nuisance estimation in causal analyses.
+:::
+
+:::{.callout-tip}
+## Which loss function for which nuisance model?
+
+| Nuisance function | Outcome type | Recommended method |
+|---|---|---|
+| Outcome regression $E[Y \mid A, W]$ | Binary | `method.NNloglik` |
+| Outcome regression $E[Y \mid A, W]$ | Continuous | `method.NNLS` |
+| Propensity score $P(A \mid W)$ | Binary | `method.NNloglik` |
+| Censoring model $P(C = 0 \mid A, W)$ | Binary | `method.NNloglik` |
+
+The censoring model has not appeared yet in this book. It estimates the probability of remaining under observation (not lost to follow-up) and enters the longitudinal and time-to-event chapters (Part III and @sec-tte-competing), where dropout has to be modeled alongside treatment. The log-likelihood metalearner is almost always the right choice for binary nuisance functions in causal inference, because well-calibrated probabilities are essential for valid IPTW weights and TMLE fluctuation steps.
+:::
+
+---
+
+## Customizing the learner library
+
+### What learners are available?
+
+`listWrappers()` prints them, and any name beginning with `SL.` can go into a library.
+
+```{r}
+#| interactive: true
+# List all built-in SL wrappers
+listWrappers("SL")
+```
+
+### Creating custom learners with different tuning parameters
+
+A useful feature of Super Learner is that one algorithm can enter the library several times, as **multiple candidate learners differing only in their tuning parameters**. Instead of tuning the algorithm yourself and entering one version, you enter several settings as separate candidates and let the metalearner weight them.
+
+```{r}
+# Custom random forest with different mtry values
+SL.ranger.mtry2 <- function(..., mtry = 2) SL.ranger(..., mtry = mtry)  # <1>
+SL.ranger.mtry4 <- function(..., mtry = 4) SL.ranger(..., mtry = mtry)  # <1>
+
+# Custom LASSO with different alpha (mixing parameter)
+SL.glmnet.ridge <- function(..., alpha = 0)   SL.glmnet(..., alpha = alpha)  # <2>
+SL.glmnet.enet  <- function(..., alpha = 0.5) SL.glmnet(..., alpha = alpha)  # <2>
+
+# Expanded library
+SL_lib_expanded <- c(
+  "SL.glm",
+  "SL.mean",
+  "SL.earth",
+  "SL.glmnet",
+  "SL.glmnet.ridge",
+  "SL.glmnet.enet",
+  "SL.ranger",
+  "SL.ranger.mtry2",
+  "SL.ranger.mtry4"
+)
+
+sl_expanded <- SuperLearner(
+  Y = Y,
+  X = X_df,
+  family = binomial(),
+  SL.library = SL_lib_expanded,
+  method = "method.NNloglik",
+  cvControl = list(V = 5L)
+)
+
+sl_expanded
+```
+1. Wrapper pattern: create named functions that call the base wrapper with a fixed hyperparameter; including multiple versions in the library lets the metalearner select the best `mtry` (the number of randomly chosen covariates each split may use) without manual tuning. An infinite cross-validated risk for one of the `ranger` variants is expected here: with the log-likelihood loss, a learner that predicts exactly 0 or 1 for an observation with the opposite outcome scores an infinite loss. That infinity shows up only in the reported risk: the metalearner fits its weights on predictions trimmed slightly away from 0 and 1, and here it gave this variant zero weight
+2. This `alpha` is the `glmnet` mixing parameter, not the Super Learner weights $\alpha_k$; `alpha = 0` gives ridge regression (all variables kept, coefficients shrunk); `alpha = 0.5` gives elastic net (compromise between LASSO sparsity and ridge stability); including both lets the metalearner decide the right regularization type for this dataset
+
+:::{.callout-tip}
+## Library design principles
+
+1. **Start diverse.** Include at least one parametric model (a generalized linear model, GLM), one regularized model (LASSO or elastic net), one tree-based model (random forest or xgboost), and one nonparametric smoother (multivariate adaptive regression splines, MARS, fit by `earth`, or a generalized additive model).
+2. **Include a simple benchmark.** Always include `SL.mean` (intercept-only) and `SL.glm`, so that the library holds a simple reference point for the flexible learners.
+3. **Vary tuning parameters.** Include 2 to 3 versions of flexible learners with different hyperparameters. This is computationally cheaper than a formal grid search and lets the metalearner handle selection.
+4. **Including weak learners is generally safe.** They receive near-zero weight, and in large samples the penalty for library size is logarithmic in $K$. In finite samples, very large libraries can still make the metalearner's weights noisy.
+:::
+
+### Using screening wrappers
+
+For high-dimensional data, you can **screen** variables before fitting a learner. This helps most for algorithms that scale poorly with many covariates. A screener is paired with its learner inside the library, so one algorithm can enter twice, with and without screening.
+
+```{r}
+#| eval: false
+# Screen top 3 variables by correlation before fitting GLM
+screen.corP <- function(Y, X, family, ...) {
+  cors <- abs(apply(X, 2, cor, y = Y))
+  rank(cors) >= (ncol(X) - 2)
+}
+
+# Use list format to pair screener with learner
+SL_lib_screen <- list(
+  c("SL.glm", "All"),
+  c("SL.glm", "screen.corP"),
+  c("SL.ranger", "All"),
+  c("SL.glmnet", "All")
+)
+```
+
+---
+
+## Check your understanding
+
+<details>
+<summary><strong>Q1. In the hand-coded example, we normalized the NNLS weights to sum to 1. Is this necessary? What if they don't sum to 1?</strong></summary>
+
+Normalization is not strictly required by the theory, but it is standard practice. Without normalization, the NNLS weights are the raw coefficients from the constrained regression, which minimize the squared error of the cross-validated predictions but need not sum to 1. Normalizing to sum to 1 makes the ensemble a *convex combination* of the candidates, which ensures that the ensemble's predictions stay in the same range as the individual learners' predictions. For binary outcomes, this helps keep predicted probabilities in $[0, 1]$. The `SuperLearner` package normalizes by default with `method.NNLS`.
+
+</details>

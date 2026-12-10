@@ -3,7 +3,7 @@ format: html
 ---
 
 # Outcome Modeling and Standardization (G-Computation) {#sec-gcomputation}
-*Estimated reading time: 25 minutes*
+*Estimated reading time: 20 minutes*
 
 ::: {.callout-note}
 ## Learning objectives
@@ -18,7 +18,7 @@ Outcome modeling and standardization, usually called **g-computation**, is one o
 
 ---
 
-G-computation estimates causal effects by predicting what *would* happen to everyone under each treatment, then comparing those predictions [@hernan2025whatif]. No step in the procedure reads an effect off a single regression coefficient. The method implements the identification formula from @sec-roadmap directly. That formula is Robins's g-formula [@robins1986gformula], $E[Y(a)] = E_W[E[Y \mid A=a, W]]$, and computing it by hand is the most concrete way to see a causal estimand become a statistical one. Here $A$ is the treatment, $Y$ the outcome, $W$ the measured confounders, and $Y(a)$ the outcome a person would have had under treatment level $a$.
+G-computation estimates causal effects by predicting what *would* happen to everyone under each treatment, then comparing those predictions [@hernan2025whatif]. The method implements the identification formula from @sec-roadmap directly. That formula is Robins's g-formula [@robins1986gformula], $E[Y(a)] = E_W[E[Y \mid A=a, W]]$, and computing it by hand is the most concrete way to see a causal estimand become a statistical one. Here $A$ is the treatment, $Y$ the outcome, $W$ the measured confounders, and $Y(a)$ the outcome a person would have had under treatment level $a$.
 
 The method reconstructs what would have happened if *everyone* received treatment ($A=1$) and, separately, if *everyone* received control ($A=0$). The contrast between those two reconstructed worlds, $E[Y(1)] - E[Y(0)]$, is the average treatment effect (ATE) on the risk scale. That contrast is the estimand, the quantity we want to know, and g-computation is one estimator of it rather than the quantity itself.
 
@@ -39,24 +39,22 @@ If any of these fail, the standardized estimate no longer carries a causal inter
 
 ## Implementation example: HIV antiretroviral therapy cohort
 
-We use the shared simulated HIV antiretroviral therapy cohort introduced in the case study [@vanderwal2011ipw]. It follows people living with HIV from seroconversion and records highly active antiretroviral therapy (HAART) initiation and mortality. The question here concerns a single treatment decision, so we collapse the longitudinal records into a point-treatment snapshot with one row per person:
+We use the simulated HIV cohort of @sec-running-case-study in its version with one row per person, in which the decision to start highly active antiretroviral therapy (HAART) is made once, at seroconversion, and each person is followed for five years:
 
-- A = `ever_haart` (1 = initiated HAART at any point, 0 = never initiated)
-- Y = `died` (1 = died, 0 = not observed to die, including people who dropped out)
-- W = age, sex, and baseline CD4 count (square-root transformed)
-
-The chunk below loads that snapshot, with one summary row for each patient in the cohort.
+- A = `haart` (1 = started HAART at seroconversion, 0 = never started)
+- Y = `died` (1 = died within five years, 0 = alive at five years)
+- W = age, sex, and CD4 count at seroconversion (square-root transformed)
 
 ```{r}
 #| interactive: true
 #| code-fold: true
 library(tidyverse)
 
-source("_data/load-haart-cohort.R")
+source("_data/simulate-haart-cohort.R")
 dat <- as_tibble(haart_baseline)
 ```
 
-Starting HAART depends on baseline CD4 count, and baseline CD4 count also predicts death, which makes it a confounder. A crude comparison of initiators with non-initiators would therefore mix the effect of HAART with differences in baseline health, and that is the situation g-computation is built for.
+Starting HAART depends on CD4 count at seroconversion, and that CD4 count also predicts death, which makes it a confounder. A crude comparison of initiators with non-initiators would therefore mix the effect of HAART with differences in baseline health, and that is the situation g-computation is built for.
 
 ---
 
@@ -64,21 +62,15 @@ Starting HAART depends on baseline CD4 count, and baseline CD4 count also predic
 
 ### Step 1: Fit an outcome model
 
-The first step asks a prediction question: for a person of a given age and sex, with a given baseline CD4 count, what is the risk of death under the treatment that person received? A logistic regression of death on treatment and the three confounders answers it.
+The first step asks a prediction question: for a person of a given age and sex, with a given CD4 count at seroconversion, what is the risk of death within five years under the treatment that person received? A logistic regression of death on treatment and the three confounders answers it.
 
 ```{r}
 #| interactive: true
 #| code-fold: true
-mod <- glm(died ~ ever_haart + age + sex + cd4_sqrt_baseline,
+mod <- glm(died ~ haart + age + sex + cd4_sqrt_baseline,
            family = binomial, data = dat)
 broom::tidy(mod, conf.int = TRUE) |> knitr::kable(digits = 3, caption = "Outcome model coefficients")
 ```
-
-::: {.callout-warning}
-## Pitfall
-
-The coefficient on `ever_haart` from this logistic regression is a *conditional log-odds ratio*. It tells you the association between HAART initiation and mortality *holding confounders fixed*, which is not the population-level risk difference we want. The next two steps, prediction and averaging, are what turn this model into a marginal risk difference.
-:::
 
 ### Step 2: Predict counterfactual outcomes
 
@@ -87,15 +79,15 @@ The second step asks two "what if" questions for *every single person* in the da
 ```{r}
 #| interactive: true
 # create counterfactual datasets
-dat1 <- dat %>% mutate(ever_haart = 1)
-dat0 <- dat %>% mutate(ever_haart = 0)
+dat1 <- dat %>% mutate(haart = 1)
+dat0 <- dat %>% mutate(haart = 0)
 
 # predict potential outcomes
 p1 <- predict(mod, newdata = dat1, type = "response")
 p0 <- predict(mod, newdata = dat0, type = "response")
 ```
 
-Here `p1[i]` and `p0[i]` are the predicted outcomes for person *i* under treatment and control, respectively. Both predictions come from the same fitted model and the same covariate values, and they differ only in the value of `ever_haart`. So we are not comparing treated people against untreated people. We are comparing two hypothetical worlds for the *same* people, and that comparison is what separates causal inference from plain regression.
+Here `p1[i]` and `p0[i]` are the predicted outcomes for person *i* under treatment and control, respectively. Both predictions come from the same fitted model and the same covariate values, and they differ only in the value of `haart`. So we are not comparing treated people against untreated people. We are comparing two hypothetical worlds for the *same* people, and that comparison is what separates causal inference from plain regression.
 
 ### Step 3: Standardize (averaging over the population)
 
@@ -103,7 +95,7 @@ Each person now has two predicted risks, but the question is about the populatio
 
 ```{r}
 #| label: tbl-gcomp-riskdiff
-#| tbl-cap: "Standardized risks under universal HAART initiation and under no initiation, and their difference (the ATE on the risk scale)."
+#| tbl-cap: "Standardized five-year risks of death if everyone started HAART at seroconversion and if no one did, and their difference (the ATE on the risk scale)."
 #| interactive: true
 #| code-fold: true
 risk1 <- mean(p1)
@@ -115,70 +107,23 @@ knitr::kable(data.frame(risk1 = risk1, risk0 = risk0, ate = ate))
 
 ```{r}
 #| label: fig-gcomp-counterfactual
-#| fig-cap: "Predicted mortality risk for every individual under universal HAART initiation ($A=1$) versus no initiation ($A=0$). G-computation averages each distribution down to a single standardized risk (dashed lines); the gap between those averages is the average treatment effect (ATE)."
+#| fig-cap: "Predicted five-year risk of death for every individual if everyone started HAART at seroconversion ($A=1$) and if no one did ($A=0$). G-computation averages each distribution to a single standardized risk (dashed lines), and the gap between those averages is the average treatment effect (ATE)."
 #| code-fold: true
 library(ggplot2)
 tibble::tibble(
   risk = c(p1, p0),
-  arm  = rep(c("Everyone initiates HAART (A = 1)", "No one initiates HAART (A = 0)"), each = length(p1))
+  arm  = rep(c("Everyone starts HAART (A = 1)", "No one starts HAART (A = 0)"), each = length(p1))
 ) |>
   ggplot(aes(risk, fill = arm)) +
   geom_density(alpha = 0.5) +
   geom_vline(xintercept = c(risk1, risk0), linetype = "dashed") +
-  labs(x = "Predicted mortality risk", y = "Density", fill = NULL) +
+  labs(x = "Predicted five-year risk of death", y = "Density", fill = NULL) +
   theme_minimal()
 ```
 
-@tbl-gcomp-riskdiff reports the result of that averaging. `risk1` and `risk0` are the standardized risks under universal treatment and under no treatment, and `ate` is their difference, the standardized (marginal) risk difference. That difference, and not the `ever_haart` coefficient from Step 1, is the estimate of the ATE. Read the estimate as follows: had everyone initiated HAART instead of no one, the estimated mortality risk would change by `ate` (about `r round(ate * 100, 1)` percentage points), holding the distribution of measured confounders fixed.
+@tbl-gcomp-riskdiff reports the result of that averaging. `risk1` and `risk0` are the standardized risks under universal treatment and under no treatment, and `ate` is their difference, the standardized (marginal) risk difference. Read the estimate as follows: had everyone started HAART at seroconversion instead of no one, the estimated five-year risk of death would be `r round(abs(ate) * 100, 1)` percentage points `r if (ate < 0) "lower" else "higher"`, holding the distribution of measured confounders fixed.
 
 @fig-gcomp-counterfactual plots the full counterfactual risk distributions behind those two numbers, with the dashed lines marking `risk1` and `risk0` and the gap between them showing the ATE. It also shows what the averaging sets aside: individuals differ widely in predicted risk, and each standardized risk is the mean of one of those distributions.
-
-### Beyond the risk difference: Relative risk and prevented fraction
-
-Once you have the counterfactual predictions `p1` and `p0`, you can compute *any* contrast of them, not only the risk difference. That is one strength of g-computation over reading a single regression coefficient, which fixes both the scale and the contrast for you.
-
-```{r}
-#| label: tbl-gcomp-contrasts
-#| tbl-cap: "Alternative causal contrasts computed from the same counterfactual predictions: risk difference, relative risk, and prevented fraction relative to a world in which no one initiated HAART."
-#| interactive: true
-#| code-fold: true
-# Relative risk (risk ratio)
-rr <- risk1 / risk0
-
-# Causal prevented fraction, relative to a "no one treated" world:
-# (P(Y(0)=1) - P(Y=1)) / P(Y(0)=1), the share of the deaths that would occur
-# if no one initiated HAART that the current treatment distribution prevents.
-overall_risk <- mean(dat$died)
-prevented_frac <- (risk0 - overall_risk) / risk0
-
-knitr::kable(data.frame(
-  Measure = c("Risk difference (ATE)", "Relative risk", "Prevented fraction (vs no one treated)"),
-  Estimate = round(c(ate, rr, prevented_frac), 4)
-))
-```
-
-@tbl-gcomp-contrasts collects three contrasts computed from the same counterfactual predictions. The **relative risk** is the ratio of the two standardized risks, `risk1 / risk0`. A value above 1 means the outcome is more common under treatment. A value below 1, as here (about `r round(rr, 2)`), means the mortality risk under universal HAART is that fraction of the risk under no HAART.
-
-The **prevented fraction** is the one contrast in the table built from `p0` and the observed risk rather than from `p1`, which is why it depends on how many people actually initiated HAART and not only on the treatment effect. The callout below gives its formula and says which direction of effect it suits. None of the three is available from a single logistic regression coefficient. You would have to exponentiate and back-transform under strong scale assumptions, whereas g-computation reads each contrast straight off the predicted counterfactual risks.
-
-:::{.callout-warning}
-## Prevented fraction or attributable fraction: match the formula to the direction of the effect
-
-The prevented fraction is $(P(Y(0)=1) - P(Y=1)) / P(Y(0)=1)$, the share of the deaths that would occur under no treatment that the current treatment distribution prevents. It is the protective-exposure counterpart of the population attributable fraction, $(P(Y=1) - P(Y(0)=1)) / P(Y=1)$, which is the share of observed cases that removing a *harmful* exposure would eliminate. Use the attributable fraction for a harmful exposure and the prevented fraction for a protective one. Applying the attributable-fraction formula to a protective exposure such as HAART produces a negative number that can mislead. Under the identification assumptions above, either contrast carries a causal interpretation. The traditional epidemiologic formulas built from observed prevalence do not.
-:::
-
-
-## Why g-computation works
-
-G-computation directly implements the identification formula:
-
-$$
-E_W[ E[Y | A=a, W] ].
-$$
-
-In plain terms, this averages the predicted outcomes under treatment (or control) across the full study population, weighting each prediction by the population's covariate distribution. The estimand has not changed: it is still $E[Y(1)] - E[Y(0)]$, the population-level risk difference. What the three steps add is an estimator of that quantity, built entirely out of a model for the outcome.
-
-
 
 :::{.callout-tip}
 ## Marginal risk difference vs. conditional log-odds ratio
@@ -199,7 +144,7 @@ G-computation connects the two. It uses the conditional model internally but sta
 :::{.callout-warning}
 ## Model misspecification
 
-G-computation rests entirely on the outcome model $E[Y \mid A, W]$. If that model is wrong, because it omits interactions or assumes linearity where the relationship is nonlinear, bias propagates directly into the causal estimate. For example, suppose the true risk of death depends on a nonlinear interaction between baseline CD4 count and age, but the fitted model includes only main effects. The model will generate systematically wrong counterfactual predictions for patients with unusual combinations of CD4 and age, and the resulting ATE estimate will be biased. With inverse probability of treatment weighting (IPTW), a positivity problem is visible in the weights, which become extreme. A wrong functional form in g-computation produces no comparable signal: the model returns a number, and nothing in the output indicates that the number is biased. Always check residuals and consider flexible alternatives (see @sec-doubly-robust-tmle).
+G-computation rests entirely on the outcome model $E[Y \mid A, W]$. If that model is wrong, because it omits interactions or assumes linearity where the relationship is nonlinear, bias propagates directly into the causal estimate. The model returns a number, and nothing in the output indicates that the number is biased. Always check residuals and consider flexible alternatives (see @sec-doubly-robust-tmle).
 :::
 
 ### Simulation: a misspecified outcome model
@@ -247,31 +192,17 @@ If some strata almost never receive a treatment, g-computation *extrapolates* in
 
 ```{r}
 #| interactive: true
-ps <- predict(glm(ever_haart ~ age + sex + cd4_sqrt_baseline,
+ps <- predict(glm(haart ~ age + sex + cd4_sqrt_baseline,
                    family = binomial, data = dat), type = "response")
 summary(ps)
 ```
 
 The minimum and the maximum in that summary are what matter. If either sits close to 0 or 1, some covariate strata are nearly deterministic in their treatment, and the outcome model is being asked to predict for a treatment level almost no one in those strata received.
 
-G-computation handles near-positivity violations differently from IPTW, and the difference lies in what the output shows you. IPTW produces extreme weights for observations with propensity scores near 0 or 1, and those weights are easy to inspect. G-computation instead extrapolates from the fitted outcome model, so how reliable the estimate is depends on how well that model captures the true outcome surface in sparse regions of the covariate space. The extrapolation is implicit and may produce no visible warning. @sec-positivity-overlap covers positivity and overlap on their own, with diagnostics and remedies.
+The extrapolation is implicit and may produce no visible warning. @sec-positivity-overlap covers positivity and overlap on their own, with diagnostics and remedies.
 :::
 
 ---
-
-::: {.callout-warning}
-## Pitfall
-
-No modeling strategy fixes unmeasured confounding. If an important common cause of treatment and outcome is absent from your dataset, g-computation (like any method that assumes exchangeability given the measured covariates) will produce a biased estimate. What g-computation does offer is explicit assumptions: you can see which variables $W$ enter the model, which helps transparent reporting and sensitivity analysis.
-:::
-
----
-
-::: {.callout-tip}
-## Practical note
-
-The biggest limitation of g-computation with logistic regression is that you must get the functional form right. One alternative is to replace the parametric model with a data-adaptive learner (random forests, gradient boosting, generalized additive models, or a Super Learner ensemble) [@vanderLaan2007superlearner], which loosens the parametric assumptions. Later chapters combine Super Learner with **TMLE** [@vanderLaan2006tmle].
-:::
 
 ::: {.callout-note}
 ## Super Learner
@@ -288,7 +219,7 @@ library(SuperLearner)
 set.seed(2026)
 
 # SuperLearner expects a plain data.frame of predictors
-X_all <- as.data.frame(dat[, c("ever_haart", "age", "sex", "cd4_sqrt_baseline")])
+X_all <- as.data.frame(dat[, c("haart", "age", "sex", "cd4_sqrt_baseline")])
 
 sl_mod <- SuperLearner(
   Y = dat$died,
@@ -298,23 +229,25 @@ sl_mod <- SuperLearner(
 )
 
 # predict for counterfactuals (predictor columns only)
-p1_sl <- predict(sl_mod, newdata = transform(X_all, ever_haart = 1))$pred
-p0_sl <- predict(sl_mod, newdata = transform(X_all, ever_haart = 0))$pred
+p1_sl <- predict(sl_mod, newdata = transform(X_all, haart = 1))$pred
+p0_sl <- predict(sl_mod, newdata = transform(X_all, haart = 0))$pred
+
+sl_mod   # cross-validated risk and weight of each learner
 
 # Super Learner g-computation ATE (compare to the GLM estimate above)
 c(ate_sl = mean(p1_sl - p0_sl))
 ```
 
-The printed value is the same standardized risk difference as in @tbl-gcomp-riskdiff, with a Super Learner ensemble in place of the single logistic regression. The data, the treatment, the outcome, the covariate set, and the three steps are unchanged, so the two estimates differ only in how the outcome model was fit. If they are close, the main-terms regression was flexible enough for these data. If they differ, the functional form was driving the earlier estimate.
+The printed `ate_sl` is the same standardized risk difference as in @tbl-gcomp-riskdiff, with a Super Learner ensemble in place of the single logistic regression. The data, the treatment, the outcome, the covariate set, and the three steps are unchanged, so any difference between the two estimates comes from how the outcome model was fit. In this cohort, Super Learner gives all of its weight to the logistic regression, which has the lowest cross-validated risk of the three learners, so the two estimates are the same. Had they differed, the functional form would have been driving the earlier estimate.
 
 ---
 
 :::{.callout-warning}
 ## Inference for g-computation
 
-The plug-in g-computation shown here plugs the fitted model's predictions straight into the g-formula. It produces a point estimate, but no standard error or confidence interval comes with it. This is a practical limitation of the plug-in approach, not a fundamental property of g-computation: influence-function-based variance estimators exist under regularity conditions and are used by TMLE (covered in @sec-doubly-robust-tmle).
+The plug-in g-computation shown here plugs the fitted model's predictions straight into the g-formula. It produces a point estimate, but no standard error or confidence interval comes with it.
 
-In practice, the most common approach for inference with plug-in g-computation is the **nonparametric bootstrap**: repeat the entire procedure (fit model, predict counterfactuals, average) on many resampled datasets and take percentiles of the resulting distribution.
+When the outcome model is a parametric regression, such as the logistic regression of Step 1, the most common approach for inference is the **nonparametric bootstrap**: repeat the entire procedure (fit model, predict counterfactuals, average) on many resampled datasets and take percentiles of the resulting distribution. The code below refits that logistic regression on each resampled dataset. The bootstrap does not extend to the Super Learner fit above. A plug-in estimate built on a Super Learner fit has no valid standard error, and @sec-superlearner explains why resampling does not supply one. With a flexible outcome model, use TMLE (@sec-doubly-robust-tmle), which adds a targeting step and a standard error based on the influence function.
 
 ```{r}
 #| interactive: true
@@ -325,18 +258,36 @@ boot_ates <- numeric(n_boot)
 
 for (b in seq_len(n_boot)) {
   boot_dat <- dat[sample(nrow(dat), replace = TRUE), ]
-  boot_mod <- glm(died ~ ever_haart + age + sex + cd4_sqrt_baseline,
+  boot_mod <- glm(died ~ haart + age + sex + cd4_sqrt_baseline,
                    family = binomial, data = boot_dat)
-  bp1 <- predict(boot_mod, newdata = mutate(boot_dat, ever_haart = 1), type = "response")
-  bp0 <- predict(boot_mod, newdata = mutate(boot_dat, ever_haart = 0), type = "response")
+  bp1 <- predict(boot_mod, newdata = mutate(boot_dat, haart = 1), type = "response")
+  bp0 <- predict(boot_mod, newdata = mutate(boot_dat, haart = 0), type = "response")
   boot_ates[b] <- mean(bp1) - mean(bp0)
 }
 
-quantile(boot_ates, c(0.025, 0.975))
+boot_ci <- quantile(boot_ates, c(0.025, 0.975))
+boot_ci
 ```
 
-The two printed quantiles are the 2.5th and 97.5th percentiles of the bootstrap estimates, and together they form a percentile 95% confidence interval for the standardized risk difference. This works, but it is computationally expensive, because every resample repeats the whole procedure. The methods in the next two chapters, IPTW and especially TMLE, give analytic standard errors and confidence intervals based on influence function theory, which makes them more practical for routine use [@vanderLaan2006tmle]. TMLE in particular pairs the outcome-modeling strengths of g-computation with formal inference, one reason it is the recommended approach in later chapters.
+The two printed quantiles are the 2.5th and 97.5th percentiles of the bootstrap estimates, and together they form a percentile 95% confidence interval for the standardized risk difference. This works, but it is computationally expensive, because every resample repeats the whole procedure.
 :::
+
+```{r}
+#| include: false
+# Saved for the table of estimates in @sec-case-study-synthesis
+dir.create("_data/results", showWarnings = FALSE)
+saveRDS(
+  data.frame(
+    section   = "sec-gcomputation",
+    estimator = c("G-computation, logistic regression", "G-computation, Super Learner"),
+    estimand  = c("ate", "ate"),
+    estimate  = c(ate, mean(p1_sl - p0_sl)),
+    lower     = c(unname(boot_ci[1]), NA),
+    upper     = c(unname(boot_ci[2]), NA)
+  ),
+  "_data/results/02-01-gcomputation.rds"
+)
+```
 
 :::{.callout-tip}
 ## Summary
@@ -349,21 +300,14 @@ G-computation fits an outcome model, predicts an outcome under both treatments f
 ## Check your understanding
 
 <details>
-<summary><strong>Q1. You run g-computation using a logistic regression model. A colleague asks: "Isn't this just a regression coefficient?" How do you explain the difference?</strong></summary>
-
-No. A logistic regression coefficient is a *conditional log-odds ratio* that describes how the log-odds of the outcome change with treatment, holding covariates fixed at particular values. G-computation uses that same model but adds two steps: it predicts outcomes for every individual under both $A=1$ and $A=0$, then *averages* those predictions over the entire population. The result is a marginal risk difference (the ATE on the risk scale), which answers a different question: "How much would population-level risk change if we could treat everyone versus no one?" The regression coefficient is conditional and on the log-odds scale, while the g-computation estimate is marginal and on the risk scale. They are different quantities even when the underlying model is the same.
-
-</details>
-
-<details>
-<summary><strong>Q2. What happens to the g-computation estimate if the outcome model is misspecified?</strong></summary>
+<summary><strong>Q1. What happens to the g-computation estimate if the outcome model is misspecified?</strong></summary>
 
 G-computation is only as good as its outcome model. If $E[Y \mid A, W]$ is misspecified (for example, it assumes a linear relationship when the truth involves interactions or non-linearities), the counterfactual predictions will be systematically wrong, and the ATE estimate will be biased. Doubly robust methods such as augmented inverse probability weighting and TMLE stay consistent if either the outcome model or the treatment model is right. G-computation has only the outcome model, with no treatment model to compensate for its errors. So diagnostics (residual checks, comparison across model specifications) and flexible modeling strategies (Super Learner) matter when you use g-computation.
 
 </details>
 
 <details>
-<summary><strong>Q3. Why does g-computation produce a marginal (population-level) effect even though it uses a conditional model internally?</strong></summary>
+<summary><strong>Q2. Why does g-computation produce a marginal (population-level) effect even though it uses a conditional model internally?</strong></summary>
 
 The answer is the standardization (averaging) step. The outcome model $E[Y \mid A, W]$ is conditional: it gives a predicted outcome for a specific individual with covariates $W=w$ under treatment $A=a$. But g-computation does not report these individual-level predictions. Instead, it predicts for *every person* under $A=1$ and under $A=0$, then takes the population average of the difference. This averaging over the empirical covariate distribution $P(W)$ is the operation $E_W[E[Y \mid A=a, W]]$ from the identification formula, and it produces a marginal effect. The conditional model is an intermediate tool. The final quantity is a population-level causal contrast.
 
@@ -373,6 +317,6 @@ The answer is the standardization (averaging) step. The outcome model $E[Y \mid 
 
 ## What comes next
 
-G-computation depends entirely on the outcome model being correctly specified. @sec-iptw turns the problem around and models the treatment mechanism instead: IPTW reweights observations to create a pseudo-population where treatment appears randomized. The estimand and the identifying assumptions are the same as in this chapter. What changes is which model the estimate relies on, and that is why IPTW breaks down under different conditions than g-computation does.
+G-computation depends entirely on the outcome model being correctly specified. @sec-iptw turns the problem around and models the treatment mechanism instead: inverse probability of treatment weighting (IPTW) reweights observations to create a pseudo-population where treatment appears randomized.
 
 ---
