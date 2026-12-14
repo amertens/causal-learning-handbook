@@ -61,9 +61,9 @@ For a categorical modifier such as age group, each level of \(V\) has its own ve
 ATE_{\text{age<75}} = E[Y(1) - Y(0) \mid \text{age} < 75],
 \]
 
-and similarly for other strata.
+and similarly for other strata. This chapter calls the CATE in one subgroup the subgroup-specific ATE.
 
-The average treatment effect (ATE) gives you one number for *everyone*. The CATE gives you a *different number for each subgroup*, so you can see where the treatment works best and where it works worst.
+The average treatment effect (ATE) is a single number for the whole population, whereas the CATE takes a different value in each subgroup, and comparing those values shows where the treatment works best and where it works worst.
 :::
 
 ---
@@ -72,9 +72,9 @@ The average treatment effect (ATE) gives you one number for *everyone*. The CATE
 
 The standard identification assumptions (consistency, exchangeability given measured confounders, positivity, and no interference between patients) are introduced in @sec-roadmap. Two issues become more important when the target is a CATE rather than the average treatment effect.
 
-The moderator $V$ must be measured before treatment, and the analyst must avoid conditioning on post-treatment variables. Conditioning on a downstream variable can induce collider bias that makes the CATE non-identifiable.
+The modifier $V$ must be measured before treatment. Conditioning on a post-treatment variable can induce collider bias that makes the CATE non-identifiable.
 
-Positivity is also more fragile in subgroups than in the cohort as a whole. Slicing the data into smaller groups makes it ever more likely that some confounder-by-treatment combinations have zero or near-zero representation. Apply the diagnostics from @sec-positivity-overlap within every subgroup of interest, not only at the cohort level. The worked example at the end of this chapter runs that check inside each stratum.
+Positivity is also more fragile in subgroups than in the cohort as a whole. The smaller the subgroup, the more likely it is that some combinations of confounder values contain no or almost no treated patients, or no or almost no untreated ones. Apply the diagnostics from @sec-positivity-overlap within every subgroup of interest, not only at the cohort level. The worked example at the end of this chapter applies those diagnostics inside each subgroup.
 
 ---
 
@@ -83,19 +83,19 @@ Positivity is also more fragile in subgroups than in the cohort as a whole. Slic
 A practical workflow for investigating effect modification has six steps:
 
 1. **Define causal estimands**: subgroup-specific ATE or CATE(v).
-2. **Choose moderators**: prespecified for confirmatory work, exploratory for hypothesis generation.
+2. **Choose modifiers**: name them in advance for confirmatory work, or let a discovery method search for them when the aim is to generate hypotheses.
 3. **Estimate nuisance functions** with Super Learner.
-4. **Estimate heterogeneous effects** using TMLE for prespecified subgroups, causal forests or treatment-effect variable importance for exploratory discovery.
+4. **Estimate heterogeneous effects**: with TMLE when the subgroups or the modifier are prespecified (@sec-em-tmle-subgroups, @sec-em-tmle-continuous), and with causal forests (@sec-em-causal-forests) or treatment-effect variable importance (@sec-em-tevim) when the analysis is exploratory.
 5. **Quantify uncertainty** using the influence function, sample splitting, or the bootstrap.
 6. **Document every step and prespecification** so a reader can reconstruct the analysis.
 
-The single most important rule is to decide on subgroups and moderators before looking at outcomes. Prespecification is what separates a confirmatory subgroup claim from a finding that was chosen because it happened to be the largest. When an analysis looks for subgroups post hoc, label the findings clearly as hypothesis-generating.
+The single most important rule is to decide on subgroups and modifiers before looking at outcomes. Prespecification is what separates a confirmatory subgroup claim from a finding that was chosen because it happened to be the largest. When you look for subgroups post hoc, label the findings clearly as hypothesis-generating.
 
 ---
 
 ## TMLE for subgroup-specific effects {#sec-em-tmle-subgroups}
 
-How do you estimate the causal effect inside a subgroup you chose in advance? Restrict the data to that subgroup and run TMLE inside it. The estimand here is a subgroup-specific ATE or CATE, $E[Y(1) - Y(0) \mid V = 1]$. Comparing two subgroup-specific ATEs gives a *contrast of CATEs*, which describes heterogeneity in the effect of $A$ across the levels of a baseline covariate.
+How do you estimate the causal effect inside a subgroup you chose in advance? Restrict the data to that subgroup and run TMLE inside it. The estimand here is the CATE in one prespecified subgroup, $E[Y(1) - Y(0) \mid V = 1]$, which we call the subgroup-specific ATE. Comparing two subgroup-specific ATEs gives a *contrast of CATEs*, which describes heterogeneity in the effect of $A$ across the levels of a baseline covariate.
 
 The double-robustness and Super Learner machinery covered in @sec-doubly-robust-tmle and @sec-superlearner carries over directly.
 
@@ -137,19 +137,19 @@ tmle_sub <- tmle(
 
 tmle_sub$estimates$ATE
 ```
-1. Subset Y and A to the target subgroup before passing to `tmle()`.
+1. Subset Y and A to the target subgroup before passing them to `tmle()`.
 2. W contains the **confounders** for the subgroup analysis. The subgroup indicator `age_under75` itself is **excluded** from W: inside the subgroup it is constant, so it carries no information and can break the model fits. Continuous `age` stays in W, because it still varies inside the subgroup and can confound the effect there.
 3. The same Super Learner library is used for both the outcome model (Q) and propensity score (g). In small subgroups you may need to simplify the library or reduce cross-validation folds to prevent empty folds.
 
-The printed `ATE` element is the subgroup-specific risk difference $E[Y(1) - Y(0) \mid \text{age} < 75]$ with an influence-curve-based 95% CI. Because the demonstration data are random noise (Y was generated independently of A), the estimate here sits close to zero, which is the value the data-generating code built in.
+The printed `ATE` element is the subgroup-specific risk difference $E[Y(1) - Y(0) \mid \text{age} < 75]$, with a 95% CI computed from the influence function. Because Y was generated independently of A in these illustrative data, the true subgroup effect is zero, and the estimate sits close to it.
 
-The appeal of this approach is that it gives valid subgroup-specific estimates and relies on Super Learner for the nuisance models instead of one parametric specification. Its limits are that it does not produce a continuous CATE curve, and that it asks the analyst to prespecify subgroups large enough to support an estimate in each. @sec-em-tmle-continuous takes up the first of those limits.
+The appeal of this approach is that it gives valid subgroup-specific estimates and relies on Super Learner for the nuisance models instead of one parametric specification. Its limits are that it does not produce a continuous CATE curve, and that it asks you to prespecify subgroups large enough to support an estimate in each. @sec-em-tmle-continuous takes up the first of those limits.
 
 ---
 
 ## TMLE for continuous effect modifiers {#sec-em-tmle-continuous}
 
-When the modifier $V$ is continuous, the analyst often wants the entire CATE curve, $CATE(v) = E[Y(1) - Y(0) \mid V = v]$, rather than the effect within a single bin. The usual TMLE strategy projects the CATE onto a small number of basis functions of $V$, splines or polynomials, and estimates each projection coefficient with TMLE. Those coefficients then reconstruct a smooth $\widehat{CATE}(v)$.
+When the modifier $V$ is continuous, you often want the entire CATE curve, $CATE(v) = E[Y(1) - Y(0) \mid V = v]$, rather than the effect within a single bin. The usual TMLE strategy projects the CATE onto a small number of basis functions of $V$, splines or polynomials, and estimates each projection coefficient with TMLE. Those coefficients then reconstruct a smooth $\widehat{CATE}(v)$.
 
 The double-robustness guarantees of TMLE for the average treatment effect carry over to the projection coefficients, which are the parameters of a working marginal structural model [@rosenblum2010tmlemsm]. The smooth curve they trace is the best approximation to the CATE within the chosen basis, and it matches the true CATE curve only if the basis can represent it.
 
@@ -157,7 +157,7 @@ The double-robustness guarantees of TMLE for the average treatment effect carry 
 
 ## Discovering heterogeneity: causal forests (exploratory) {#sec-em-causal-forests}
 
-Causal forests [@wager2018estimation; @athey2016recursive] are tree-based methods built to estimate CATEs. Each tree searches across the covariates for the splits that maximize treatment-effect heterogeneity, so the subgroups are found by the data rather than named by the analyst. Honest sample splitting (one part of the data chooses the splits, another estimates the effects) and averaging across many trees produce smooth, individual-level CATE estimates $\widehat\tau(x)$ with approximate pointwise confidence intervals.
+Causal forests [@wager2018estimation; @athey2016recursive] are tree-based methods built to estimate CATEs. Each tree searches across the covariates for the splits that maximize treatment-effect heterogeneity, so the data find the subgroups and you do not name them. Honest sample splitting (one part of the data chooses the splits, another estimates the effects) and averaging across many trees produce smooth, individual-level CATE estimates $\widehat\tau(x)$ with approximate pointwise confidence intervals.
 
 :::{.callout-warning}
 ## Caveats about causal forests
@@ -165,7 +165,7 @@ Causal forests [@wager2018estimation; @athey2016recursive] are tree-based method
 Causal-forest estimates of individual CATEs carry weaker guarantees than TMLE's subgroup estimates, can overfit to noise in small samples, and are causal only under the usual identification assumptions. Treat causal forest results as exploratory heterogeneity discovery, not as confirmatory estimates of effect modification.
 :::
 
-No general plug-in estimator of the entire CATE surface comes with valid confidence intervals. The principled tools in this chapter therefore target *summaries* of the CATE instead of attaching confidence intervals directly to an estimated CATE surface: a subgroup-specific average effect, a projection of the CATE onto a few basis functions, or the variance-contribution parameter of treatment-effect variable importance.
+No general plug-in estimator of the entire CATE surface comes with valid confidence intervals. The principled tools in this chapter therefore do not attach confidence intervals directly to an estimated CATE surface. They target *summaries* of the CATE: a subgroup-specific average effect, a projection of the CATE onto a few basis functions, or the variance-contribution parameter of treatment-effect variable importance.
 
 The `grf` package [@athey2019grf] fits causal forests. The code below simulates a cohort in which the treatment effect depends on one covariate, a baseline risk score, and then asks whether a forest fitted to those data recovers that dependence.
 
@@ -222,7 +222,7 @@ ggplot(data.frame(risk_score = X$risk_score, tau_hat = tau_hat),
   theme_minimal()
 ```
 
-The simulation builds the effect into the log-odds of the outcome, so the effect is small on the risk-difference scale that the forest estimates. The estimated CATEs scatter far more widely than the effect itself (@fig-cate-riskscore). The loess smooth stays below the no-effect line across the whole range of risk scores and rises only slightly past a score of zero. At this sample size the forest does not clearly recover the simulated heterogeneity, which is why forest output is a starting point for exploration and not a finding.
+The simulation builds the effect into the log-odds of the outcome, so the effect is small on the risk-difference scale that the forest estimates. The estimated CATEs scatter far more widely than the true effects, which differ between patients above and below a risk score of zero by only 0.1 on the log-odds scale (@fig-cate-riskscore). The loess smooth stays below the no-effect line across the whole range of risk scores and rises only slightly past a score of zero. At this sample size the forest does not clearly recover the simulated heterogeneity, which is why forest output is a starting point for exploration and not a finding.
 
 ---
 
@@ -244,17 +244,17 @@ When the scale of heterogeneity matters (additive vs. multiplicative), report ef
 
 ### Do not rank subgroup effects mechanically
 
-Subgroup effects should not be ranked mechanically unless they are estimated on the same scale, for the same target population, over the same follow-up period, and with comparable support [@westreich2013table2]. A larger effect estimate in one subgroup may reflect a higher baseline risk, a different covariate distribution, or poorer support there rather than a more important biological mechanism.
+Do not rank subgroup effects mechanically unless you estimated them on the same scale, for the same target population, over the same follow-up period, and with comparable support [@westreich2013table2]. A larger effect estimate in one subgroup may reflect a higher baseline risk, a different covariate distribution, or poorer support there rather than a more important biological mechanism.
 
 ---
 
 ## Running example: antiretroviral therapy cohort
 
-The running example is the one-row-per-patient version of the simulated HIV cohort (@sec-running-case-study), in which highly active antiretroviral therapy (HAART) is either started at seroconversion or never started, and the outcome is death within five years. Effect modification matters clinically here because the benefit of treatment may vary across patient characteristics. Patients with very low CD4 counts at seroconversion face the highest mortality risk and may see the largest absolute risk reduction from HAART, while patients with higher CD4 have less room to benefit.
+The running example is the one-row-per-patient version of the simulated HIV cohort (@sec-running-case-study), in which highly active antiretroviral therapy (HAART) is either started at seroconversion or never started, and the outcome is death within five years. Patients with very low CD4 counts at seroconversion face the highest mortality risk and may see the largest absolute risk reduction from HAART, while patients with higher CD4 have less room to benefit.
 
-We prespecify two subgroups by splitting baseline CD4 at its median. Two groups, rather than many fine bins, keep each stratum large enough to support a within-stratum effect estimate.
+We prespecify two subgroups by splitting baseline CD4 at its median. We use two subgroups rather than many narrow ones so that each is large enough to support an effect estimate.
 
-Positivity comes first, before anything is estimated, and it has to be checked inside each stratum separately. The diagnostic below refits the propensity model within each CD4 group and reports the size of each treatment arm, the number of deaths in each arm, and the range of within-stratum propensity scores.
+Before you estimate anything, check positivity, and check it inside each subgroup separately. The diagnostic below fits the propensity model separately within each CD4 subgroup and reports, for that subgroup, the size of each treatment arm, the number of deaths in each arm, and the range of the estimated propensity scores.
 
 ```{r}
 #| code-fold: true
@@ -288,11 +288,11 @@ positivity_by_group <- lapply(
 do.call(rbind, positivity_by_group)
 ```
 
-Neither stratum has a near-empty treatment arm. The smallest arm, the treated patients of the high-CD4 stratum, has `r positivity_by_group$high_cd4$n_treated` patients. HAART is more common in the low-CD4 stratum, but `r positivity_by_group$low_cd4$n_untreated` of its `r positivity_by_group$low_cd4$n` patients are untreated. Its estimated propensity scores reach `r positivity_by_group$low_cd4$ps_max`. Scores that high belong to a few patients with the lowest CD4 counts, nearly all of whom were treated.
+Neither subgroup has a near-empty treatment arm. The smallest arm, the treated patients of the high-CD4 subgroup, has `r positivity_by_group$high_cd4$n_treated` patients. HAART is more common in the low-CD4 subgroup, but `r positivity_by_group$low_cd4$n_untreated` of its `r positivity_by_group$low_cd4$n` patients are untreated. Its estimated propensity scores reach `r positivity_by_group$low_cd4$ps_max`. Scores that high belong to a few patients with the lowest CD4 counts, nearly all of whom were treated.
 
 Estimate the subgroup-specific effect with TMLE next, as in @sec-em-tmle-subgroups, but only in the strata that passed the positivity check, which here means both of them. The stratifying variable (CD4 group) is excluded from `W`. The within-stratum confounders are age, sex, and baseline CD4 on the square-root scale.
 
-Deaths among the treated are rare: `r positivity_by_group$high_cd4$deaths_treated` in the high-CD4 stratum and `r positivity_by_group$low_cd4$deaths_treated` in the low-CD4 stratum. The outcome model for the treated arm of each stratum therefore rests on few events, and a rich Super Learner library can overfit it.
+Deaths among the treated are rare: `r positivity_by_group$high_cd4$deaths_treated` in the high-CD4 subgroup and `r positivity_by_group$low_cd4$deaths_treated` in the low-CD4 subgroup. The outcome model for the treated arm of each subgroup therefore rests on few events, and a rich Super Learner library can overfit it.
 
 ---
 
@@ -301,7 +301,7 @@ Deaths among the treated are rare: `r positivity_by_group$high_cd4$deaths_treate
 :::{.callout-tip}
 ## Key takeaways
 
-- Define causal estimands (CATE, subgroup-specific ATE) before looking at the data. Use TMLE for confirmatory subgroup effects, causal forests for exploratory CATE surfaces, and te-VIM for inferential ranking of candidate modifiers.
+- Define causal estimands (CATE, subgroup-specific ATE) before looking at the data. Use TMLE in prespecified subgroups for confirmatory subgroup effects, causal forests for exploratory CATE surfaces, and te-VIM for inferential ranking of candidate modifiers.
 - Positivity and multiple comparisons are the two biggest threats in subgroup analyses.
 - Report the overall ATE first, prespecify subgroups, correct for multiplicity, and label exploratory findings as such.
 :::
@@ -311,21 +311,21 @@ Deaths among the treated are rare: `r positivity_by_group$high_cd4$deaths_treate
 <details>
 <summary><strong>Q1. You run a causal forest and find that patients over 80 have a larger treatment effect than younger patients. Is this a confirmatory or exploratory finding?</strong></summary>
 
-This is an **exploratory** finding. Because the "patients over 80" subgroup was not prespecified before the analysis, the finding is hypothesis-generating. To treat it as confirmatory, you would need to prespecify this subgroup in a new study or validation dataset, with appropriate multiplicity correction. Presenting it as a confirmed subgroup effect risks the winner's curse and inflated type I error.
+This is an **exploratory** finding. Because the "patients over 80" subgroup was not prespecified before the analysis, the finding is hypothesis-generating. To treat it as confirmatory, you would need to prespecify this subgroup in a new study or validation dataset and apply an appropriate multiplicity correction. Presenting it as a confirmed subgroup effect risks the winner's curse and inflated type I error.
 
 </details>
 
 <details>
 <summary><strong>Q2. Why is positivity especially fragile in subgroup analyses compared to the overall ATE analysis?</strong></summary>
 
-Positivity requires that both treated and untreated individuals exist within every stratum of confounders. When you slice the data into subgroups, the sample size in each stratum shrinks, so it becomes increasingly likely that some confounder-by-treatment combinations have zero or near-zero representation. If no one in the subgroup could have gone untreated, the effect there is not identified at all.
+Positivity requires that both treated and untreated individuals exist within every stratum of confounders. When you slice the data into subgroups, each subgroup holds fewer patients, so it becomes increasingly likely that some confounder-by-treatment combinations have zero or near-zero representation within it. If no one in the subgroup could have gone untreated, the effect there is not identified at all.
 
 </details>
 
 <details>
-<summary><strong>Q3. What is the main difference between TMLE and causal forests for studying effect modification?</strong></summary>
+<summary><strong>Q3. What is the main difference between TMLE in prespecified subgroups and causal forests for studying effect modification?</strong></summary>
 
-TMLE is designed for confirmatory inference on prespecified subgroups or estimands. It is doubly robust (consistent if either the outcome model or the propensity model is correct), provides valid confidence intervals grounded in semiparametric efficiency theory, and targets a clearly defined causal parameter. Causal forests are designed for exploratory heterogeneity discovery: they search data-adaptively across covariates to find where treatment effects vary, but their pointwise estimates carry weaker guarantees, they are more susceptible to overfitting, and their output should be treated as hypothesis-generating.
+TMLE in prespecified subgroups is designed for confirmatory inference about a prespecified estimand. It is doubly robust (consistent if either the outcome model or the propensity model is correct), provides valid confidence intervals grounded in semiparametric efficiency theory, and targets a clearly defined causal parameter. Causal forests are designed for exploratory heterogeneity discovery: they search data-adaptively across covariates to find where treatment effects vary, but their pointwise estimates carry weaker guarantees, they are more susceptible to overfitting, and their output should be treated as hypothesis-generating.
 
 </details>
 

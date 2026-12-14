@@ -20,7 +20,7 @@ Outcome modeling and standardization, usually called **g-computation**, is one o
 
 G-computation estimates causal effects by predicting what *would* happen to everyone under each treatment, then comparing those predictions [@hernan2025whatif]. The method implements the identification formula from @sec-roadmap directly. That formula is Robins's g-formula [@robins1986gformula], $E[Y(a)] = E_W[E[Y \mid A=a, W]]$, and computing it by hand is the most concrete way to see a causal estimand become a statistical one. Here $A$ is the treatment, $Y$ the outcome, $W$ the measured confounders, and $Y(a)$ the outcome a person would have had under treatment level $a$.
 
-The method reconstructs what would have happened if *everyone* received treatment ($A=1$) and, separately, if *everyone* received control ($A=0$). The contrast between those two reconstructed worlds, $E[Y(1)] - E[Y(0)]$, is the average treatment effect (ATE) on the risk scale. That contrast is the estimand, the quantity we want to know, and g-computation is one estimator of it rather than the quantity itself.
+The average treatment effect (ATE) on the risk scale is $E[Y(1)] - E[Y(0)]$, the contrast between the world in which everyone is treated ($A=1$) and the world in which no one is ($A=0$). That contrast is the estimand, the quantity we want to know, and g-computation is one estimator of it rather than the quantity itself.
 
 The procedure has three steps: fit an outcome model $E[Y \mid A, W]$, use that model to predict an outcome for each individual under both treatment values, then average those predictions over the population (standardization).
 
@@ -31,7 +31,7 @@ The equality $E[Y(a)] = E_W[E[Y \mid A=a, W]]$ holds only under four conditions,
 
 - **Consistency**: the observed outcome under the treatment actually received equals the corresponding potential outcome.
 - **Exchangeability** (no unmeasured confounding): given $W$, treatment is independent of the potential outcomes.
-- **Positivity**: every covariate stratum has a positive probability of receiving each treatment level, so the model is never asked to extrapolate into regions with no support.
+- **Positivity**: people in every covariate stratum have a positive probability of receiving each treatment level, so the outcome model never has to predict for a treatment level that no one with those covariates received.
 - **No interference**: one person's treatment does not change another person's outcome.
 
 If any of these fail, the standardized estimate no longer carries a causal interpretation, no matter how well the outcome model fits.
@@ -74,7 +74,7 @@ broom::tidy(mod, conf.int = TRUE) |> knitr::kable(digits = 3, caption = "Outcome
 
 ### Step 2: Predict counterfactual outcomes
 
-The second step asks two "what if" questions for *every single person* in the dataset, regardless of what treatment they actually received: what if this person had been treated ($A=1$)? What if untreated ($A=0$)? The model from Step 1 answers both, because it can be evaluated at either treatment value while the person's age, sex, and baseline CD4 count stay at their observed values.
+For *every person* in the dataset, regardless of what treatment they actually received, the second step asks what the risk of death would be had that person initiated HAART ($A=1$) and what it would be had they not ($A=0$). The model from Step 1 answers both, because it can be evaluated at either treatment value while the person's age, sex, and baseline CD4 count stay at their observed values.
 
 ```{r}
 #| interactive: true
@@ -87,11 +87,11 @@ p1 <- predict(mod, newdata = dat1, type = "response")
 p0 <- predict(mod, newdata = dat0, type = "response")
 ```
 
-Here `p1[i]` and `p0[i]` are the predicted outcomes for person *i* under treatment and control, respectively. Both predictions come from the same fitted model and the same covariate values, and they differ only in the value of `haart`. So we are not comparing treated people against untreated people. We are comparing two hypothetical worlds for the *same* people, and that comparison is what separates causal inference from plain regression.
+Here `p1[i]` is the predicted risk of death for person *i* had they initiated HAART, and `p0[i]` is the predicted risk had they not. Both predictions come from the same fitted model and the same covariate values, and they differ only in the value of `haart`. So we are not comparing treated people against untreated people. We are comparing two hypothetical worlds for the *same* people, and that comparison is what separates causal inference from plain regression.
 
 ### Step 3: Standardize (averaging over the population)
 
-Each person now has two predicted risks, but the question is about the population rather than about individuals. Averaging the counterfactual predictions over the *entire population* turns model-based predictions into a population-level estimate: a standardized (marginal) risk difference, the same quantity a well-randomized trial would estimate.
+Each person now has two predicted risks, but the question is about the population rather than about individuals. Averaging the predicted risks under $A=1$ over the *entire population*, and doing the same for the predicted risks under $A=0$, gives two standardized risks, and their difference is the standardized (marginal) risk difference, the same quantity a well-randomized trial would estimate.
 
 ```{r}
 #| label: tbl-gcomp-riskdiff
@@ -134,7 +134,7 @@ The two are often confused:
 
 - **Marginal risk difference** (what g-computation gives you): "If we could treat *everyone* versus *no one*, how much would the overall population risk change?" This is a *marginal* contrast on the risk scale, the kind of number a clinician or policy maker can act on.
 
-G-computation connects the two. It uses the conditional model internally but standardizes over the population to produce the marginal effect.
+G-computation fits the conditional model and then standardizes its predictions over the population to produce the marginal risk difference.
 :::
 
 ---
@@ -144,12 +144,12 @@ G-computation connects the two. It uses the conditional model internally but sta
 :::{.callout-warning}
 ## Model misspecification
 
-G-computation rests entirely on the outcome model $E[Y \mid A, W]$. If that model is wrong, because it omits interactions or assumes linearity where the relationship is nonlinear, bias propagates directly into the causal estimate. The model returns a number, and nothing in the output indicates that the number is biased. Always check residuals and consider flexible alternatives (see @sec-doubly-robust-tmle).
+G-computation rests entirely on the outcome model $E[Y \mid A, W]$. If that model is wrong, because it omits interactions or assumes linearity where the relationship is nonlinear, the causal estimate is biased. When the functional form is wrong, the model still returns a number, and the fitted model prints no warning that the number is biased. You have to look for the misspecification yourself: check residuals, compare alternative specifications, and consider flexible alternatives (see @sec-doubly-robust-tmle).
 :::
 
 ### Simulation: a misspecified outcome model
 
-How large a bias can a misspecified outcome model produce? A simulation with a known answer makes it concrete. We simulate a world in which treatment is concentrated among older patients but its benefit is concentrated among younger ones [@sofrygin2017simcausal]. Here `Y` is a good outcome, such as recovery, so a positive risk difference means treatment helps. We then estimate the effect two ways: with a main-terms logistic regression that cannot represent an effect that varies with age, and with a model that includes the age-specific effect. The risk difference is known by construction, so we can measure how far the misspecified model lands from the truth.
+To see how large a bias a misspecified outcome model can produce, we simulate a world in which treatment is concentrated among older patients but its benefit is concentrated among younger ones [@sofrygin2017simcausal]. Here `Y` is a good outcome, such as recovery, so a positive risk difference means treatment helps. We then estimate the effect two ways: with a main-terms logistic regression that cannot represent an effect that varies with age, and with a model that includes the age-specific effect. The risk difference is known by construction, so we can measure how far the misspecified model lands from the truth.
 
 ```{r}
 #| code-fold: show
@@ -179,9 +179,9 @@ ate_flex <- mean(predict(m_flex, transform(d, A = 1), type = "response") -
 round(c(truth = true_ate, main_terms = ate_wrong, flexible = ate_flex), 3)
 ```
 
-The main-terms estimate falls short of the true risk difference by about `r round(100 * (true_ate - ate_wrong) / true_ate)`%, while the correctly specified model recovers the truth to within sampling error. The reason lies in how the simulated world was built. Most treated patients are older than 60, and in that group treatment has no effect, so a model with a single treatment coefficient learns a small effect and then extrapolates it to the younger patients who would have benefited most.
+The main-terms estimate (`main_terms`) falls short of the true risk difference by about `r round(100 * (true_ate - ate_wrong) / true_ate)`%, while the model with the age-specific effect (printed as `flexible`) recovers the truth to within sampling error. The main-terms model falls short because most treated patients are older than 60, and in that group treatment has no effect, so a model with a single treatment coefficient learns a small effect and then extrapolates it to the younger patients who would have benefited most.
 
-The bias here is moderate, which is typical. A misspecified outcome model matters most when the treated and untreated differ strongly on the covariates where the model is wrong, because the counterfactual predictions then rest on extrapolation. In real data, nothing tells you which terms to add. Super Learner (@sec-superlearner) removes that guesswork: instead of specifying the functional form yourself, you supply a library of algorithms and let cross-validation choose among them [@vanderLaan2007superlearner]. Later chapters therefore build g-computation and targeted maximum likelihood estimation (TMLE) on machine learning instead of a single hand-specified regression.
+The bias here is moderate, which is typical. A misspecified outcome model matters most when the treated and untreated differ strongly on the covariates where the model is wrong, because the counterfactual predictions then rest on extrapolation. In real data, nothing tells you which terms to add. Super Learner (@sec-superlearner) removes that guesswork: instead of specifying the functional form yourself, you supply a library of candidate models and let cross-validation combine them into one prediction [@vanderLaan2007superlearner]. Later chapters therefore build g-computation and targeted maximum likelihood estimation (TMLE) on flexible learners instead of a single hand-specified regression.
 
 ---
 
@@ -199,14 +199,14 @@ summary(ps)
 
 The minimum and the maximum in that summary are what matter. If either sits close to 0 or 1, some covariate strata are nearly deterministic in their treatment, and the outcome model is being asked to predict for a treatment level almost no one in those strata received.
 
-The extrapolation is implicit and may produce no visible warning. @sec-positivity-overlap covers positivity and overlap on their own, with diagnostics and remedies.
+The extrapolation is implicit and may produce no visible warning. @sec-positivity-overlap covers positivity and overlap on their own and gives diagnostics and remedies.
 :::
 
 ---
 
 ::: {.callout-note}
 ## Super Learner
-Super Learner is an ensemble that uses cross-validation to combine many candidate models into a single prediction, introduced in full in @sec-superlearner. Until then you can read the `SuperLearner(...)` call below as a flexible stand-in for the single logistic regression (a generalized linear model): same role (predict the outcome given treatment and covariates), but it lets the data choose the functional form instead of you guessing it.
+Super Learner is an ensemble that uses cross-validation to combine many candidate models into a single prediction. @sec-superlearner introduces it in full. Until then, read the `SuperLearner(...)` call below as a replacement for the logistic regression. It does the same job, predicting the outcome from treatment and covariates, but the data choose the functional form and you do not have to guess it.
 :::
 
 Does the functional form chosen in Step 1 change the answer in this cohort? One way to find out is to run the same three steps with a flexible learner in place of the logistic regression.
@@ -238,7 +238,7 @@ sl_mod   # cross-validated risk and weight of each learner
 c(ate_sl = mean(p1_sl - p0_sl))
 ```
 
-The printed `ate_sl` is the same standardized risk difference as in @tbl-gcomp-riskdiff, with a Super Learner ensemble in place of the single logistic regression. The data, the treatment, the outcome, the covariate set, and the three steps are unchanged, so any difference between the two estimates comes from how the outcome model was fit. In this cohort, Super Learner gives all of its weight to the logistic regression, which has the lowest cross-validated risk of the three learners, so the two estimates are the same. Had they differed, the functional form would have been driving the earlier estimate.
+The printed `ate_sl` estimates the same quantity as `ate` in @tbl-gcomp-riskdiff, the standardized risk difference, with the outcome model fit by a Super Learner ensemble instead of a single logistic regression. The data, the treatment, the outcome, the covariate set, and the three steps are unchanged, so any difference between the two estimates comes from how the outcome model was fit. In this cohort, Super Learner gives all of its weight to the logistic regression, which has the lowest cross-validated risk of the three learners, so the two estimates are the same. Had they differed, the functional form would have been driving the earlier estimate.
 
 ---
 
@@ -269,7 +269,7 @@ boot_ci <- quantile(boot_ates, c(0.025, 0.975))
 boot_ci
 ```
 
-The two printed quantiles are the 2.5th and 97.5th percentiles of the bootstrap estimates, and together they form a percentile 95% confidence interval for the standardized risk difference. This works, but it is computationally expensive, because every resample repeats the whole procedure.
+The two printed quantiles are the 2.5th and 97.5th percentiles of the bootstrap estimates, and together they form a percentile 95% confidence interval for the standardized risk difference. The bootstrap works, but it is computationally expensive, because every resample repeats the whole procedure.
 :::
 
 ```{r}
@@ -292,7 +292,7 @@ saveRDS(
 :::{.callout-tip}
 ## Summary
 
-G-computation fits an outcome model, predicts an outcome under both treatments for everyone, and then averages those predictions. That three-step standardization is what converts a conditional model into a marginal estimate. Its main vulnerability is outcome-model misspecification. Flexible learners (@sec-superlearner) and doubly robust methods such as TMLE (@sec-doubly-robust-tmle) address that in later chapters.
+G-computation fits an outcome model, predicts an outcome under both treatments for everyone, and then averages those predictions. The second and third steps, prediction and standardization, are what convert a conditional model into a marginal estimate. G-computation is most vulnerable to a misspecified outcome model, which flexible learners (@sec-superlearner) and doubly robust methods such as TMLE (@sec-doubly-robust-tmle) address in later chapters.
 :::
 
 ---
@@ -309,7 +309,7 @@ G-computation is only as good as its outcome model. If $E[Y \mid A, W]$ is missp
 <details>
 <summary><strong>Q2. Why does g-computation produce a marginal (population-level) effect even though it uses a conditional model internally?</strong></summary>
 
-The answer is the standardization (averaging) step. The outcome model $E[Y \mid A, W]$ is conditional: it gives a predicted outcome for a specific individual with covariates $W=w$ under treatment $A=a$. But g-computation does not report these individual-level predictions. Instead, it predicts for *every person* under $A=1$ and under $A=0$, then takes the population average of the difference. This averaging over the empirical covariate distribution $P(W)$ is the operation $E_W[E[Y \mid A=a, W]]$ from the identification formula, and it produces a marginal effect. The conditional model is an intermediate tool. The final quantity is a population-level causal contrast.
+The answer is the standardization (averaging) step. The outcome model $E[Y \mid A, W]$ is conditional: it gives a predicted outcome for a specific individual with covariates $W=w$ under treatment $A=a$. But g-computation does not report these individual-level predictions. Instead, it predicts for *every person* under $A=1$ and under $A=0$, then takes the population average of the difference. This averaging over the empirical covariate distribution $P(W)$ is the operation $E_W[E[Y \mid A=a, W]]$ from the identification formula, and it produces a marginal effect.
 
 </details>
 

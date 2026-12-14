@@ -42,7 +42,7 @@ logit <- function(p) log(p / (1 - p))
 
 We work with a simulated two-time-point cohort of people living with HIV. Two time points keep the picture clear, and the same logic extends to any number of visits, such as the ten visits of the cohort in @sec-applied-lmtp. The question we ask is this: what would the probability of virologic failure be if every patient maintained high antiretroviral therapy (ART) adherence at each visit, compared with the probability if no patient ever had high adherence?
 
-That question compares two static regimes, $\bar{a} = (1,1)$ versus $\bar{a} = (0,0)$, with treatment-confounder feedback running through CD4 count between them. The order of the variables matters, because the estimator works backwards along it. @fig-hiv-node-order shows that order. Baseline covariates, including the visit-1 CD4 count and viral load, come first, then visit-1 adherence, then the visit-2 CD4 count that sits between the two treatment decisions, then visit-2 adherence, and finally the outcome. In that order, we write them $W$, $A_1$, $L_2$, $A_2$, and $Y$, numbering the CD4 count by the visit at which it is measured, as in @sec-longitudinal-confounding. With this notation, $E[Y(1,1)]$ is the failure risk if every patient had high adherence at both visits, and $E[Y(0,0)]$ is the risk if no patient had high adherence at either visit.
+That question compares two static regimes, $\bar{a} = (1,1)$ versus $\bar{a} = (0,0)$, and the visit-2 CD4 count, which sits between the two treatment decisions, carries the treatment-confounder feedback. The order of the variables matters, because the estimator works backwards along it. @fig-hiv-node-order shows that order. Baseline covariates, including the visit-1 CD4 count and viral load, come first, then visit-1 adherence, then the visit-2 CD4 count, then visit-2 adherence, and finally the outcome. In that order, we write them $W$, $A_1$, $L_2$, $A_2$, and $Y$, numbering the CD4 count by the visit at which it is measured, as in @sec-longitudinal-confounding. With this notation, $E[Y(1,1)]$ is the failure risk if every patient had high adherence at both visits, and $E[Y(0,0)]$ is the risk if no patient had high adherence at either visit.
 
 ```{r}
 #| label: fig-hiv-node-order
@@ -91,8 +91,8 @@ Y  <- rbinom(n, 1, plogis(-0.8 - 0.4 * A1 - 0.5 * A2 - 0.6 * L2 + 0.2 * W))  # s
 dat <- tibble(W, A1, L2, A2, Y)
 cat("Failure rate:", round(mean(Y), 3), "\n")
 ```
-1. A1 causes L2 (coefficient 1.2): prior adherence improves the intermediate biomarker. This is the *first half* of treatment-confounder feedback, since L2 is a consequence of past treatment.
-2. L2 strongly predicts A2 (coefficient 0.8 on L2): a worse biomarker at visit 2 reduces the probability of high adherence at that visit. This closes the loop. L2 is simultaneously a *consequence* of A1 and a *confounder* of A2, which makes a single regression on all time points invalid.
+1. A1 causes L2 (coefficient 1.2): high adherence at visit 1 raises the visit-2 CD4 count. This is the *first half* of treatment-confounder feedback, since L2 is a consequence of past treatment.
+2. L2 strongly predicts A2 (coefficient 0.8 on L2): a lower CD4 count at visit 2 reduces the probability of high adherence at that visit. This closes the loop. L2 is simultaneously a *consequence* of A1 and a *confounder* of A2, which makes a single regression on all time points invalid.
 
 The printed failure rate is the risk of virologic failure under the adherence patterns patients actually followed. It is not an estimate for either regime being compared, since both are counterfactual for most patients.
 
@@ -110,15 +110,15 @@ cat("True E[Y(1,1)]:", round(true_EY_11, 4), "\n")
 
 ## Sequential regression
 
-L-TMLE starts at the final outcome and works back toward the first treatment decision. Each regression is therefore fit knowing what the step after it needs as an input. Three pieces make this work.
+L-TMLE starts at the final outcome and works back toward the first treatment decision. The procedure has three parts, which are the sequential regressions, a treatment model for each visit, and the targeting steps. Because the regressions run backwards, the predictions from each one become the outcome for the regression one visit earlier.
 
 The method rests on a sequence of regressions fit in reverse time order [@bang2005doubly]. The first models the outcome given everything that precedes it, $E[Y \mid A_2, L_2, A_1, W]$, and it conditions on $L_2$ to deconfound $A_2$. The next takes the predicted outcomes under $A_2 = 1$ and regresses them on $(A_1, W)$ only, leaving $L_2$ out. Dropping $L_2$ integrates it out instead of holding it fixed, which is what preserves the mediated effect of $A_1$ through $L_2$.
 
 Those regressions need a companion model for how treatment was assigned. We estimate the probability of receiving treatment at each visit conditional on history, $\hat{g}_1(W)$ and $\hat{g}_2(A_1, L_2, W)$.
 
-The treatment mechanism then feeds the targeting steps. From the estimated treatment probabilities we build clever covariates, covariates that reweight each regression toward the causal target. The targeting step uses them to correct each sequential regression for remaining bias.
+The targeting steps are where these treatment models are used. From the estimated treatment probabilities we build clever covariates, which reweight each regression toward the causal estimand, and each targeting step uses these covariates to correct its sequential regression for remaining bias.
 
-Targeting at every step is what makes the estimate tolerant of some wrong nuisance models. It is consistent if all the outcome regressions are correct, if all the treatment models are correct, or if the treatment models are correct up to some visit and the outcome regressions are correct for every visit after it. Standard L-TMLE does not go further than that. An estimator that stays consistent when, at each visit separately, either the outcome regression or the treatment model is correct has a stronger property, sequential double robustness, and that property belongs to sequentially doubly robust estimators such as `lmtp_sdr` [@diaz2021lmtp].
+Targeting at every step is what makes the estimate tolerant of some wrong nuisance models. The L-TMLE estimator is consistent if all the outcome regressions are correct, if all the treatment models are correct, or if the treatment models are correct up to some visit and the outcome regressions are correct for every visit after that visit. Standard L-TMLE does not go further than that. Estimators such as `lmtp_sdr` [@diaz2021lmtp] have a stronger property called sequential double robustness, which means they stay consistent when, at each visit separately, either the outcome regression or the treatment model is correct.
 
 @fig-backwards-regression shows the two-step logic. The same variable $L_2$ is handled differently at each step: included in the visit-2 regression, where it confounds $A_2$, and dropped from the visit-1 regression, where it carries part of the effect of $A_1$. A single standard regression cannot do both.
 
@@ -140,25 +140,25 @@ flowchart TD
 
 In the order you would run it, the procedure answers one question at a time.
 
-How likely was each patient to adhere at each visit, given everything observed up to that point? We model that probability at each visit. Patients with a lower CD4 count at visit 2 are less likely to adhere at that visit, and patients who already missed doses are less likely to catch up. The targeting steps use these fitted probabilities, which is why they come before any outcome model.
+How likely was each patient to adhere at each visit, given everything observed up to that point? We model that probability at each visit. Patients with a lower CD4 count at visit 2 are less likely to have high adherence at that visit, and so are patients who did not have high adherence at visit 1. We fit the treatment models before any outcome model because the targeting steps need their fitted probabilities.
 
-At visit 2 the question is what each patient's failure risk would have been under high adherence. We predict that risk, then adjust the prediction with the treatment model so that it is calibrated for the causal estimand rather than for prediction accuracy alone. This adjustment is the targeting step. It leaves a risk for each patient with visit-2 adherence set to the regime's value and the visit-2 CD4 count adjusted for.
+At visit 2 the question is what each patient's failure risk would have been under high adherence. We predict that risk, then adjust the prediction with the treatment model so that it is calibrated for the causal estimand rather than for prediction accuracy alone. This adjustment is the targeting step. After targeting, each patient has a predicted risk in which visit-2 adherence is set to the regime's value, conditional on that patient's visit-2 CD4 count.
 
-Those adjusted visit-2 predictions become the "outcome" for visit 1, where we ask the same question one step earlier. We predict under high adherence at visit 1 and target again. The visit-1 model does not condition on CD4, because CD4 is itself a consequence of visit-1 adherence, and conditioning on it would remove the part of the effect that runs through it.
+Those targeted visit-2 predictions become the "outcome" for visit 1, where we ask the same question one visit earlier. We predict under high adherence at visit 1 and target again. The visit-1 model does not condition on CD4, because CD4 is itself a consequence of visit-1 adherence, and conditioning on it would remove the part of the effect that runs through it.
 
 Averaging the final targeted predictions across all patients gives the L-TMLE estimate of $E[Y(1,1)]$. The same backwards pass with the regime set to $(0,0)$ gives $E[Y(0,0)]$, and the difference is the risk difference the question asks for.
 
 
 ## Positivity limits of static regimes
 
-The "always adhere" regime is useful for teaching, but it carries a practical limitation: no real intervention keeps every patient at high adherence at every visit. When a regime, static or dynamic, assigns treatment values that are rare in the observed data, positivity breaks down. Estimated propensity scores approach zero, the clever covariates built from them take very large values, and the estimate becomes unstable (@sec-longitudinal-positivity).
+The "always adhere" regime is useful for teaching, but it carries a practical limitation: no real intervention keeps every patient at high adherence at every visit. When a regime, static or dynamic, assigns treatment values that are rare in the observed data, positivity breaks down. The estimated treatment probabilities approach zero, the clever covariates built from them take very large values, and the estimate becomes unstable (@sec-longitudinal-positivity).
 
 The fix is to define more realistic interventions that stay within the observed data support. The LMTP framework does this [@diaz2021lmtp; @williams2025lmtp]: instead of forcing a specific treatment value on everyone, it shifts the treatment process by a feasible amount. @sec-adherence-shift develops this approach.
 
 
 ## Package implementation
 
-The `ltmle` R package automates the full L-TMLE procedure, from the sequential regressions through the treatment models to the targeting steps. It accepts a Super Learner library [@vanderLaan2007superlearner] for nuisance estimation. For a static regime, the call needs only the role of each column, the two regimes to compare, and the learner library, and it estimates the same contrast we have been assembling by hand:
+The `ltmle` R package automates all three parts of the L-TMLE procedure, which are the sequential regressions, the treatment models, and the targeting steps. It accepts a Super Learner library [@vanderLaan2007superlearner] for nuisance estimation. For static regimes, the call needs only the role of each column, the two regimes to compare, and the Super Learner library, and it estimates the contrast from the causal question, $E[Y(1,1)] - E[Y(0,0)]$:
 
 ```{r}
 #| code-fold: true
@@ -182,7 +182,7 @@ summary(result)
 1. `Lnodes` names the columns that are time-varying confounders sitting *between* treatment nodes in the causal graph. Leave it out and `ltmle` stops with an error, because every column after the first treatment node must be listed as a treatment, confounder, or outcome node. Column order matters too: placing L2 before A1 in the data frame would silently turn it into a baseline covariate and break the sequential logic.
 2. `abar` specifies the joint static intervention at every treatment time point. The names only label the regimes for the reader: `ltmle` takes the first element as the treatment regime and the second as the control, whatever their names. Here `treatment = c(1, 1)` sets $(A_1, A_2) = (1, 1)$, and `control = c(0, 0)` sets both to 0. `ltmle` returns $E[Y(1,1)] - E[Y(0,0)]$ with a 95% confidence interval.
 
-The summary prints the estimated failure risk under each regime, then the contrast between them on the difference, relative risk, and odds ratio scales, each with a standard error and a 95% confidence interval. The additive effect is the risk difference the causal question asks for.
+The summary prints the estimated failure risk under each regime, then the contrast between them on the risk difference, relative risk, and odds ratio scales, each with a standard error and a 95% confidence interval. The risk difference, which the summary labels the additive treatment effect, answers the causal question.
 
 How close is the estimate to the truth? The chunk below sets the estimated $E[Y(1,1)]$ and its 95% confidence interval beside the Monte Carlo value.
 
@@ -235,6 +235,6 @@ Use LMTP when the static regime, such as "always adhere," assigns treatment valu
 ## Sources and further reading
 
 - [@vanderLaan2012ltmle]: the longitudinal TMLE algorithm for multiple time point interventions.
-- [@petersen2014ltmle]: longitudinal TMLE for dynamic and static marginal structural working models, with an HIV application.
+- [@petersen2014ltmle]: longitudinal TMLE for dynamic and static marginal structural working models, illustrated with an HIV application.
 - [@diaz2021lmtp; @williams2025lmtp]: the LMTP framework and the `lmtp` R package that implements it.
 - [@vanderLaan2007superlearner]: Super Learner ensemble for nuisance function estimation.

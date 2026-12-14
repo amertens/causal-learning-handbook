@@ -3,7 +3,7 @@ subtitle: "Why standard regression fails when treatment and confounders co-evolv
 format: html
 ---
 
-# Longitudinal Causal Inference and Time-Dependent Confounding {#sec-longitudinal-confounding}
+# Longitudinal Causal Inference and Time-Varying Confounding {#sec-longitudinal-confounding}
 
 *Estimated reading time: 35 minutes*
 
@@ -13,7 +13,7 @@ format: html
 - Identify the treatment-confounder feedback loop in a directed acyclic graph (DAG) and distinguish confounding paths from causal mediated paths
 - Order covariates, treatment, and outcome on a discrete time grid so that no consequence of treatment sits in the position of a confounder
 - State the sequential versions of consistency, exchangeability, and positivity, and explain why a static regime can lose support as visits accumulate
-- Describe why the g-methods, meaning g-computation and inverse probability of treatment weighting (IPTW), and the doubly robust longitudinal targeted maximum likelihood estimator (L-TMLE) are needed, and how they differ from regression
+- Describe why we need g-computation and inverse probability of treatment weighting (IPTW), which are two of the g-methods, and the doubly robust longitudinal targeted maximum likelihood estimator (L-TMLE), and how they differ from regression
 :::
 
 ```{r}
@@ -61,9 +61,9 @@ ggdag(dag_hiv_intro, text = FALSE, use_labels = "label", text_size = 2.8) +
   theme_dag()
 ```
 
-We write $W$ for the baseline covariates, which include CD4 at the start of year 1, $A_1$ and $A_2$ for adherence to ART in years 1 and 2, $L_2$ for CD4 at the start of year 2, and $Y$ for virologic failure by year 2. Adjusting for CD4 in a regression blocks the causal pathway $A_1 \to L_2 \to Y$, so the part of the effect of year-1 treatment that runs through CD4 recovery drops out of the estimate. Leaving CD4 out of the regression keeps that pathway open, and it leaves $A_2$ confounded by $L_2$. A time-varying covariate that is both a confounder for future treatment and a mediator of past treatment therefore cannot be handled by standard regression, whichever of those two choices the analyst makes.
+We write $W$ for the baseline covariates, which include CD4 at the start of year 1, $A_1$ and $A_2$ for adherence to ART in years 1 and 2, $L_2$ for CD4 at the start of year 2, and $Y$ for virologic failure by year 2. Adjusting for CD4 in a regression blocks the causal pathway $A_1 \to L_2 \to Y$, so the part of the effect of year-1 treatment that runs through CD4 recovery drops out of the estimate. Leaving CD4 out of the regression keeps that pathway open, but it leaves $A_2$ confounded by $L_2$. Whichever of those two choices the analyst makes, standard regression therefore cannot handle a time-varying covariate that is both a confounder for future treatment and a mediator of past treatment.
 
-How much does the first choice cost? The simulation below builds a stylized two-period HIV cohort in which the data-generating mechanism is known, so the true total effect of sustained ART can be computed and compared with what a CD4-adjusted regression returns.
+The simulation below builds a stylized two-period HIV cohort in which we know the data-generating mechanism, so we can compute the true total effect of sustained ART and see how far the estimate from a CD4-adjusted regression falls from it.
 
 ```{r}
 #| label: feedback-simulation
@@ -102,13 +102,13 @@ cat("CD4-adjusted regression estimate:                    ", round(naive_rd, 3),
 cat("Direct-effect-only A1 coefficient (logit scale):     ", round(coef(naive_mod)["A1"], 3), "\n")
 ```
 
-The printed output shows that the regression conditioning on CD4 recovers only the *direct* effect of ART. Its $A_1$ coefficient sits near $-0.4$, the logit-scale direct effect of $A_1$ that we set in the simulation. The standardized risk difference it implies (`r round(naive_rd, 3)`) is smaller in magnitude than the true total effect (`r round(true_total_rd, 3)`), so it understates how much sustained ART lowers the risk of failure. Conditioning on $L_2$ holds the mediator fixed, so the part of the effect that runs through CD4 recovery is discarded. This overadjustment bias is structural, not sampling noise. It persists at any sample size, because what produces it is which pathway the model blocks.
+The printed output shows that the CD4-adjusted regression recovers only the *direct* effect of ART. Its $A_1$ coefficient sits near $-0.4$, the logit-scale direct effect of $A_1$ that we set in the simulation. The standardized risk difference it implies (`r round(naive_rd, 3)`) is smaller in magnitude than the true total effect (`r round(true_total_rd, 3)`), so it understates how much sustained ART lowers the risk of failure. Adjusting for $L_2$ holds the mediator fixed, so the part of the effect that runs through CD4 recovery is discarded. This bias is called overadjustment bias. It comes from the pathway the model blocks and not from sampling noise, so it persists at any sample size.
 
 ## Why standard regression fails
 
 The two-period simulation showed how large the bias can be. Its source is the structure of the data, not the way the model is fit, which is why the same problem reappears in every method that handles time-varying covariates by conditioning on them.
 
-@fig-dag-step2 redraws the two-period graph and colors the three edges involved. Conditioning on $L_2$ (shown by the box around the node) blocks the backdoor path $A_2 \leftarrow L_2 \to Y$ (the edges $L_2 \to A_2$ and $L_2 \to Y$), which is what we want. But it *also* blocks the causal mediated path $A_1 \to L_2 \to Y$, which we wanted to keep open. The edge $L_2 \to Y$ sits on *both* paths at once: it is part of the confounding problem and part of the causal effect we are trying to estimate. That double duty is why no single regression can solve both problems.
+@fig-dag-step2 redraws the two-period graph and colors the three edges involved. Conditioning on $L_2$ (shown by the box around the node) blocks the backdoor path $A_2 \leftarrow L_2 \to Y$ (the edges $L_2 \to A_2$ and $L_2 \to Y$), which is what we want. But it *also* blocks the causal mediated path $A_1 \to L_2 \to Y$, which we wanted to keep open. Because the edge $L_2 \to Y$ sits on *both* paths at once, as part of the confounding problem and part of the causal effect we are trying to estimate, no single unweighted regression can block the first path and keep the second open.
 
 ```{r}
 #| label: fig-dag-step2
@@ -232,15 +232,15 @@ ggplot(dag_ch_df, aes(x = x, y = y)) +
   theme_dag(base_size = 14)
 ```
 
-The g-methods and the doubly robust L-TMLE avoid the dilemma because none of them conditions on $L_2$ in a single regression. G-computation and L-TMLE integrate over the distribution of $L_2$ under the hypothetical intervention, called its interventional distribution, so the mediated path stays open. IPTW takes the other route. It reweights the data so that $L_2$ no longer predicts later treatment, which removes the confounding without adjusting for $L_2$ in an outcome model at all.
+The g-methods and the doubly robust L-TMLE avoid the dilemma because none of them conditions on $L_2$ in a single regression. G-computation and L-TMLE integrate over the distribution of $L_2$ under the hypothetical intervention, called its interventional distribution, so the mediated path stays open. IPTW instead reweights the data so that $L_2$ no longer predicts later treatment, which removes the confounding without adjusting for $L_2$ in an outcome model at all.
 
 ### What about GEE, mixed models, or covariate-adjusted regression?
 
-GEE, mixed models, and covariate-adjusted regression all condition on time-varying covariates the same way standard regression does, so none of them escapes the treatment-confounder feedback problem. GEE and mixed models do solve a real problem, which is correlation between repeated measurements on the same patient. That correlation is a separate matter from the causal structure of feedback, and handling it does nothing about which paths the model blocks.
+GEE, mixed models, and other covariate-adjusted regressions all condition on time-varying covariates in the same way, so none of them escapes the treatment-confounder feedback problem. GEE and mixed models do solve a real problem, which is correlation between repeated measurements on the same patient. That correlation is a separate matter from the causal structure of feedback, and handling it does nothing about which paths the model blocks.
 
 ## Measurements at each visit
 
-CD4 count is the canonical time-dependent confounder in the HIV literature [@petersen2007msm; @vanderwal2011ipw], and we will return to it throughout the next several chapters. The two-period structure in @fig-hiv-feedback-intro repeats at every visit of a longer follow-up, and the clinical question we are working toward is about such a follow-up:
+CD4 count is the canonical time-varying confounder in the HIV literature [@petersen2007msm; @vanderwal2011ipw], and we will return to it throughout the next several chapters. The two-period structure in @fig-hiv-feedback-intro repeats at every visit when follow-up has more visits, and the clinical question we are working toward is about such a follow-up:
 
 > What is the probability of virologic failure by 9 months under sustained high adherence to ART, compared to observed adherence patterns?
 
@@ -262,7 +262,7 @@ Longitudinal estimators require variables in causal order: covariates, then trea
 
 The aim is to give up time resolution without giving up causal order. Giving up order is not an acceptable cost, because it places a consequence of treatment in the position of a confounder.
 
-Suppose a patient's HbA1c falls sharply while on a glucose-lowering drug, and the clinician responds by stopping the drug. In continuous time the sequence is unambiguous: the fall came first, the discontinuation second. Now discretize into six-month windows, defining treatment status across the whole window and HbA1c by the measurement taken at the window's end. The discretized record then holds one treatment value for window two and one HbA1c value for window two, and an analysis that adjusts the window-two treatment for the window-two covariate treats that covariate as the state of the patient before the decision, although it was recorded two months after it. @fig-discretization follows one patient through that sequence.
+Suppose a patient's HbA1c falls sharply while on a glucose-lowering drug, and the clinician responds by stopping the drug. In continuous time the sequence is unambiguous: the fall came first, the discontinuation second. Now discretize into six-month windows, defining treatment status across the whole window and HbA1c by the measurement taken at the window's end. @fig-discretization follows one patient through that sequence. The fall and the stop both land in window two, and the discretized record holds one treatment value and one HbA1c value for that window. An analysis that adjusts for the window-two HbA1c when it models window-two treatment takes that value as the patient's state before the clinician stopped the drug, although the value was recorded two months after the stop.
 
 ```{r}
 #| label: fig-discretization
@@ -300,11 +300,11 @@ ggplot(tr, aes(month, hba1c)) +
   theme_minimal()
 ```
 
-One repair is to lag the covariate: take its value for a window from the measurement available at the window's *start*, so that the covariate window and the treatment window do not overlap. The lag costs information, because the most recent reading is the most informative one, and in exchange it gives an ordering the analysis can defend. The lag is unnecessary when the timestamps show that the covariate was measured before the treatment decision inside the window. Check the timestamps rather than assuming the order.
+One repair is to lag the covariate: take its value for a window from the measurement available at the window's *start*, so that the covariate window and the treatment window do not overlap. The lag costs information, because the most recent reading is the most informative one, and in exchange it gives an ordering the analysis can defend. When the timestamps show that, within a window, the covariate was measured before the treatment decision, the lag is unnecessary. Check the timestamps rather than assuming the order.
 
-Choose the grid from the pharmacology of the drug rather than from the convenience of the data. If a drug takes six months to give protection and its protection persists roughly six months after stopping, six-month windows are defensible, and monthly windows add noise without adding signal. If treatment status and the outcome rarely change within a month, monthly windows lose almost nothing.
+Choose the grid from the pharmacology of the drug rather than from the convenience of the data. If a drug takes six months to give protection and its protection persists roughly six months after stopping, six-month windows are defensible, and monthly windows add noise without adding signal. If treatment status and the outcome rarely change within a month, monthly windows lose almost nothing compared with the dated records.
 
-Keep the records long and build wide datasets on demand. A single wide dataset forces one ordering on every nuisance model, meaning every model an estimator fits along the way, such as the initiation model, the censoring model and the outcome regression. Keeping the records in long, timestamped form, and extracting a causally ordered wide dataset separately for each nuisance regression, lets each model use exactly the history available before the variable it is predicting. This takes more code, and it prevents the class of error described above.
+Keep the records long and build wide datasets on demand. A nuisance model is any model an estimator fits on the way to its estimate, such as the initiation model, the censoring model, and the outcome regression. A single wide dataset forces one ordering on all of them. If you keep the records in long, timestamped form and extract a causally ordered wide dataset separately for each nuisance model, each model can use exactly the history available before the variable it predicts. This takes more code, but it prevents the class of error described above.
 
 ## Counterfactual notation for longitudinal interventions
 
@@ -312,13 +312,13 @@ Let $\bar{A} = (A_1, A_2, \ldots, A_T)$ denote the observed treatment history ac
 
 A **static regime** assigns every patient the same treatment sequence, fixed in advance regardless of patient history. The treatment can still differ from visit to visit, and $\bar{a} = (1, 1, \ldots, 1)$, meaning "always maintain high adherence", is one static regime among many. A **dynamic regime** lets the treatment at each visit depend on the accumulated covariate history through a decision rule $d_t$: $a_t = d_t(\bar{L}_t, \bar{A}_{t-1}, W)$. Static and dynamic regimes are both deterministic, in that each assigns one treatment value to every history. A **stochastic regime** does not fix a specific treatment value at all. It modifies the probability of treatment instead, for example by raising the probability of high adherence by 20 percentage points at each visit.
 
-The canonical estimand in the HIV example is the average counterfactual outcome under sustained high adherence versus the observed adherence pattern:
+In the HIV example, the estimand that the later chapters carry forward contrasts the mean potential outcome under sustained high adherence with the mean outcome under the observed adherence pattern:
 
 $$
 \psi = E\big[Y(\bar{a} = \bar{1})\big] - E[Y]
 $$
 
-where $E[Y(\bar{1})]$ is the virologic failure probability if everyone had maintained high adherence at every visit, and $E[Y]$ is the mean outcome under the adherence patterns actually observed. Without censoring, that second term is a feature of the observed data and needs no potential-outcome notation. When patients drop out ($C_t$ in the table above), both terms are defined as if no one were censored, and the assumptions below must hold for censoring as well as for treatment. The two-period simulation earlier in this chapter used a different contrast, always adhere against never adhere rather than against the observed pattern. That all-or-nothing comparison makes the mediated part of the effect easier to see. @sec-illustrated-ltmle estimates the same contrast with L-TMLE. @sec-adherence-shift compares its interventions against the observed pattern, as $\psi$ does, and @sec-applied-lmtp compares a CD4-based rule for starting antiretroviral therapy with never starting it.
+where $E[Y(\bar{1})]$ is the probability of virologic failure if everyone had maintained high adherence at every visit, and $E[Y]$ is the probability of virologic failure under the adherence patterns actually observed. Without censoring, that second term is a feature of the observed data and needs no potential-outcome notation. When patients drop out ($C_t$ in the table above), both terms are defined as if no one were censored, and the assumptions below must hold for censoring as well as for treatment. The two-period simulation earlier in this chapter used a different contrast, always adhere against never adhere, and not the contrast with the observed pattern. That all-or-nothing comparison makes the mediated part of the effect easier to see. @sec-illustrated-ltmle estimates the same contrast with L-TMLE. @sec-adherence-shift compares its interventions against the observed pattern, as $\psi$ does, and @sec-applied-lmtp compares a CD4-based rule for starting antiretroviral therapy with never starting it.
 
 ## Identification assumptions
 
@@ -330,7 +330,7 @@ The potential outcome $Y(\bar{a})$ is a counterfactual quantity. To estimate it 
 $$
 Y(\bar{a}) \perp\!\!\!\perp A_t \mid \bar{L}_t, \bar{A}_{t-1}, W \quad \text{for all } t.
 $$
-This says that, conditional on everything we have measured up to visit $t$, treatment assignment at visit $t$ is as good as random. Meeting it in practice means measuring every confounder that influences both the treatment decision and the outcome, at every visit. Unmeasured confounders (substance use severity, housing instability, clinic-specific prescribing culture) that affect both adherence and virologic failure would violate the assumption.
+This says that, conditional on everything we have measured up to visit $t$, treatment assignment at visit $t$ is as good as random. Meeting it in practice means measuring, at every visit, every confounder that influences both the treatment decision and the outcome. The assumption would be violated by any unmeasured factor that affects both adherence and virologic failure, such as substance use severity, housing instability, or clinic-specific prescribing culture.
 
 **Sequential positivity** requires that every treatment level be possible at every visit, for every observed covariate history:
 $$
@@ -340,9 +340,9 @@ If some patient subgroups never achieve high adherence (for example, patients wi
 
 ## Positivity in the longitudinal setting {#sec-longitudinal-positivity}
 
-In a longitudinal analysis the treatment decision repeats at every visit, and positivity must hold at each one. The probability of following the regime through every visit is the product of the per-visit probabilities, so the problem compounds across visits. A probability that is low but tolerable at a single visit becomes untenable once it is multiplied across many of them. A regime can end up with almost no support even when each single step looked acceptable.
+In a longitudinal analysis the treatment decision repeats at every visit, and positivity must hold at each one. The probability of following the regime through every visit is the product of the per-visit probabilities. Probabilities that are low but tolerable at each visit multiply to a cumulative probability that is untenable, so a regime can have almost no support even when every visit looks acceptable.
 
-Does a regime keep its support once the visits are combined? The diagnostic is the point-treatment one (@sec-positivity-overlap) applied visit by visit, with the cumulative product as the quantity to watch.
+To see whether a regime keeps its support once the visits are combined, we apply the point-treatment diagnostic of @sec-positivity-overlap visit by visit and then examine the cumulative product of the per-visit probabilities.
 
 ```{r}
 #| label: cumulative-positivity
@@ -365,7 +365,7 @@ data.frame(
 
 Each visit on its own looks tolerable. The cumulative probability, though, has a long tail near zero, and the inverse of that cumulative probability is the weight a longitudinal IPTW analysis would carry.
 
-TMLE-based longitudinal estimators (@sec-illustrated-ltmle) use the same cumulative product in their clever covariates, so they inherit the same support limitation: the contrast still rests on person-histories that barely occur. The visit-by-visit treatment-probability and effective-sample-size diagnostic in @sec-applied-lmtp is the applied version of this check. When the cumulative support is thin, the static regime is the wrong target, and a modified treatment policy that shifts treatment by a feasible amount (@sec-adherence-shift) restores support.
+TMLE-based longitudinal estimators (@sec-illustrated-ltmle) use the same cumulative product in their clever covariates, so they have the same problem: their estimates still rest on treatment histories that few patients follow. @sec-applied-lmtp runs this check in an applied analysis, reporting the treatment probabilities and the effective sample size at each visit. When the cumulative support is thin, the static regime is the wrong target, and a modified treatment policy that shifts treatment by a feasible amount (@sec-adherence-shift) restores support.
 
 ## Why g-methods are needed
 
@@ -375,9 +375,9 @@ $$
 E[Y(\bar{a})] = E_W\!\left[ \sum_{\bar{l}} E[Y \mid \bar{A} = \bar{a}, \bar{L} = \bar{l}, W] \;\prod_t P(L_t = l_t \mid \bar{A}_{t-1} = \bar{a}_{t-1}, \bar{L}_{t-1} = \bar{l}_{t-1}, W) \right]
 $$
 
-The product term generates the interventional distribution of covariate trajectories, meaning what CD4 counts would look like under regime $\bar{a}$. The outer expectation then gives the outcome under those trajectories, averaged over the baseline covariates $W$. The same quantity can be computed backwards, as a sequence of outcome regressions known as iterated conditional expectations [@bang2005doubly]. That backwards version of g-computation is the one in the table below, and it is the one L-TMLE builds on.
+The product term generates the interventional distribution of covariate trajectories, meaning what CD4 counts would look like under regime $\bar{a}$. The inner expectation gives the mean outcome under each of those trajectories. The sum averages it over the trajectories, and the outer expectation averages the result over the baseline covariates $W$. The same quantity can be computed backwards, as a sequence of outcome regressions known as iterated conditional expectations [@bang2005doubly]. That backwards version of g-computation is the one in the table below, and it is the one L-TMLE builds on.
 
-The formula also makes the contrast with standard regression easy to state. Standard regression conditions on time-varying covariates, and the g-computation formula instead integrates over their interventional distribution, which is the difference that matters here.
+Standard regression conditions on the time-varying covariates, whereas the g-computation formula integrates over their interventional distribution.
 
 Robins's **g-methods** estimate this quantity. They are g-computation, IPTW of marginal structural models (models for the mean potential outcome as a function of the treatment regime), and g-estimation of structural nested models. This handbook uses the first two and does not cover g-estimation. Targeted maximum likelihood estimation (TMLE) is not a g-method, but it estimates the same quantity: it is a doubly robust estimator that combines an outcome model with a treatment model.
 
@@ -400,7 +400,7 @@ G-computation, IPTW, and TMLE were each introduced for the point-treatment case 
 <details>
 <summary><strong>Q1. Why can't you add time-varying confounders as covariates in a Cox regression when those confounders are affected by prior treatment?</strong></summary>
 
-Because a time-varying confounder that is affected by prior treatment sits on the causal pathway between earlier treatment and the outcome. Adjust for it in a standard regression and you block part of the treatment effect (overadjustment bias). Omit it and you leave uncontrolled confounding of later treatment. This is the treatment-confounder feedback problem. The g-methods avoid it because they integrate over the interventional distribution of the time-varying confounder instead of conditioning on it.
+A time-varying confounder that is affected by earlier treatment sits on the causal pathway between that treatment and the outcome. Adjust for it in a standard regression and you block part of the treatment effect (overadjustment bias). Omit it and you leave uncontrolled confounding of later treatment. This is the treatment-confounder feedback problem. G-computation and L-TMLE avoid it because they integrate over the interventional distribution of the time-varying confounder instead of conditioning on it, and IPTW avoids it by reweighting the data so that the confounder no longer predicts later treatment.
 
 </details>
 
@@ -414,7 +414,7 @@ Ordinary (point-treatment) exchangeability requires that treatment is unconfound
 <details>
 <summary><strong>Q3. In the discretization example, when does putting the window-2 HbA1c and window-2 treatment status in the wrong order bias the estimate toward the null?</strong></summary>
 
-Treating a consequence of treatment as though it were a confounder means adjusting for part of the causal pathway. The drug lowers HbA1c, HbA1c predicts the outcome, and conditioning on it blocks that route from treatment to outcome. What remains is the effect not mediated by the adjusted variable, reported as though it were the total. That remainder is smaller than the total effect when the drug's other effects on the outcome run in the same direction as its effect through HbA1c. If they run in the opposite direction, or if HbA1c and the outcome share causes that the data do not record, the bias can go either way. This is the same mechanism as the treatment-confounder feedback problem at the start of this chapter, arriving through the time grid rather than through the choice of adjustment set.
+When the analysis mistakes a consequence of the drug for a confounder, it adjusts for part of the causal pathway. The drug lowers HbA1c, HbA1c predicts the outcome, and conditioning on it blocks that route from treatment to outcome. What remains is the effect not mediated by the adjusted variable, reported as though it were the total. That remainder is smaller than the total effect when the drug's other effects on the outcome run in the same direction as its effect through HbA1c. If they run in the opposite direction, or if HbA1c and the outcome share causes that the data do not record, the bias can go either way. This is the same mechanism as the treatment-confounder feedback problem at the start of this chapter, arriving through the time grid rather than through the choice of adjustment set.
 
 </details>
 
@@ -427,7 +427,7 @@ Treating a consequence of treatment as though it were a confounder means adjusti
 ## Sources and further reading
 
 - [@robins2000msm]: the standard introduction to marginal structural models and IPTW for time-varying treatments.
-- [@petersen2014ltmle]: longitudinal TMLE for dynamic and static marginal structural working models, with an HIV application.
+- [@petersen2014ltmle]: longitudinal TMLE for dynamic and static marginal structural working models, illustrated with an HIV application.
 - [@hernan2025whatif]: textbook treatment of longitudinal causal inference and g-methods.
 - [@diaz2021lmtp]: longitudinal modified treatment policies and their estimators, implemented in the `lmtp` R package [@williams2025lmtp].
 - [@vanderwal2011ipw]: the `ipw` R package and its `haartdat` HIV cohort, whose design the book's simulated cohort follows.

@@ -26,7 +26,7 @@ knitr::opts_chunk$set(
 )
 ```
 
-By this point most of the moving parts of a longitudinal targeted-learning analysis are in hand. The backwards sequential-regression logic of longitudinal targeted maximum likelihood estimation (L-TMLE) came in @sec-illustrated-ltmle, and @sec-positivity-overlap added the positivity diagnostics that decide whether an estimate can be trusted. This chapter adds the shift function, a short piece of code that states which treatment each patient receives under the intervention, and the `lmtp_tmle` call that estimates the outcome under it. It also supplies what the earlier chapters leave out, the analysis as a whole: a single clinical question carried to a defended estimate, with every decision in view.
+By this point most of the moving parts of a longitudinal targeted-learning analysis are in hand. We met the backwards sequential-regression logic of longitudinal targeted maximum likelihood estimation (L-TMLE) in @sec-illustrated-ltmle, and @sec-positivity-overlap added the positivity diagnostics that decide whether an estimate can be trusted. This chapter adds the shift function, a short piece of code that states which treatment each patient receives under the intervention, and the `lmtp_tmle` call that estimates the outcome under it. It also puts those pieces together in one analysis that carries a single clinical question to a defended estimate and states each decision along the way.
 
 The chapter estimates the protocol estimand of the case study (@sec-roadmap), which compares a dynamic rule that starts highly active antiretroviral therapy (HAART) once CD4 falls below 350 cells/µL with never starting HAART. We estimate it in the simulated HIV cohort with the `lmtp` package for longitudinal modified treatment policies (LMTP) [@diaz2021lmtp; @williams2025lmtp]. A dynamic rule asks a sharper question than the static "treat everyone" contrast of the chapters before this one, and it is the kind of question clinical guidelines actually address.
 
@@ -45,7 +45,7 @@ $$
 
 where $Y_\tau(d)$ indicates death by $\tau$, five years (day 1825) after seroconversion, had a patient followed the rule $d$, which starts HAART at the first visit with CD4 below 350 and continues it, and $\bar 0$ is never starting. Time zero is seroconversion, visits are every six months, and CD4 is measured at each visit before that visit's treatment decision.
 
-One distinction in that estimand is worth drawing precisely, because two classes of intervention are easy to confuse. A deterministic dynamic treatment regime assigns treatment as a function of the patient's covariate history alone [@young2020failure]. A modified treatment policy is the broader class of interventions whose assigned value can also depend on the natural (observed) treatment value [@haneuse2013mtp]. The rule $d$ is of the first kind. It starts HAART at the first visit with CD4 below 350 and not before, so a patient whom a clinician started earlier does not follow it. A modified treatment policy that left those earlier starts in place would stay closer to the data, as the adherence shifts of @sec-adherence-shift do. The LMTP framework of @diaz2021lmtp estimates both kinds, so the same `lmtp_tmle` workflow applies.
+One distinction in that estimand is worth drawing precisely, because two classes of intervention are easy to confuse. A deterministic dynamic treatment regime assigns treatment as a function of the patient's covariate history alone [@young2020failure]. A modified treatment policy is the broader class of interventions whose assigned value can also depend on the natural (observed) treatment value [@haneuse2013mtp]. The rule $d$ is of the first kind. It starts HAART at the first visit with CD4 below 350 and not before, so a patient whom a clinician started earlier does not follow it. A modified treatment policy that left those earlier starts in place would stay closer to the data, as the adherence shifts of @sec-adherence-shift do. The LMTP framework of @diaz2021lmtp estimates dynamic regimes and modified treatment policies alike, so the same `lmtp_tmle` workflow applies to either.
 
 
 ## Why a simpler analysis would be inadequate
@@ -203,9 +203,9 @@ The call pattern is the same for every intervention, and only the rule that the 
 
 The learner library is chosen for the shape of the relationships in this simulation. CD4 drives the start of HAART and dropout through thresholds, and the risk of death rises steeply below 350, which a model linear in CD4 cannot follow. The library therefore adds multivariate adaptive regression splines (`SL.earth`) and a random forest (`SL.ranger_fast`) to a main-terms logistic regression (`SL.glm`) and the overall mean (`SL.mean`). A random forest is built from step functions of the covariates, so it can follow a threshold.
 
-What that library costs is the reason for the settings at the top of the chunk. `lmtp_tmle()` refits the whole library in every cross-fitting fold, at every visit, for both the outcome and the treatment model, so each fit is kept cheap: 200 trees, ranger's default leaf size for probability forests, several threads per forest, and 5 folds instead of 10 for Super Learner's internal cross-validation.
+The settings at the top of the chunk are there because this library is expensive to fit. `lmtp_tmle()` refits the whole library in every cross-fitting fold, at every visit, for both the outcome and the treatment model, so we keep each fit cheap: 200 trees, ranger's default leaf size for probability forests, several threads per forest, and 5 folds instead of 10 for Super Learner's internal cross-validation.
 
-Each printed fit reports the estimated probability of surviving five years under one strategy: the rule in the first fit, never starting HAART in the second. For a survival outcome `lmtp` reports survival, so the risk of death is one minus each estimate. Neither number on its own is the quantity the clinical question asks for.
+The first printed fit reports the estimated probability of surviving five years under the rule, and the second reports it under never starting HAART. For a survival outcome `lmtp` reports survival, so the risk of death is one minus each estimate. The clinical question asks for the difference between the two.
 
 The contrast turns the two strategy-specific estimates into the risk difference:
 
@@ -248,7 +248,7 @@ data.frame(
 
 The true risk difference is `r round(true_rd, 3)`, and the 95% CI `r if (covers_truth) "contains" else "does not contain"` it.
 
-That comparison checks the estimator, not the rule. It says the machinery recovers a known answer in a cohort where sequential exchangeability and positivity hold by construction. In real data those are the assumptions in doubt, and the diagnostics below are how you examine them.
+That comparison shows only that the estimator recovers a known answer in a cohort where sequential exchangeability and positivity hold by construction. In real data those are the assumptions in doubt. The diagnostics below examine positivity. Sequential exchangeability cannot be checked against the data, and the Interpretation section returns to it.
 
 
 ## Diagnostics and empirical support
@@ -314,7 +314,7 @@ A minimum away from 0 at every visit means that patients the rule would treat di
 
 ### Effective sample size
 
-In longitudinal settings, the effective sample size can shrink rapidly, because the cumulative product of inverse-probability weights grows with the number of visits. TMLE-based estimation keeps the estimate within the outcome's range, but it still uses those cumulative products, which `lmtp` forms from density ratios, in its targeting step and its standard error. Near-positivity violations at individual time points can therefore inflate the influence of a few observations. The chunk below takes the density ratios that `lmtp_tmle()` estimated for each strategy, which include the probability of staying in follow-up, multiplies them across visits, and computes the effective sample size at each visit, the squared sum of the weights over the sum of squared weights (@sec-ess). A patient who departs from the strategy, drops out, or dies gets a weight of 0 from then on, and a patient who follows the strategy despite a low probability of doing so gets a large one.
+The effective sample size is the squared sum of the weights over the sum of the squared weights. In longitudinal settings it can shrink rapidly, because the cumulative product of inverse-probability weights grows with the number of visits. TMLE-based estimation keeps the estimate within the outcome's range, but it still uses those cumulative products, which `lmtp` forms from density ratios, in its targeting step and its standard error. A near-violation of positivity at a single visit can therefore inflate the influence of a few observations. The chunk below takes the density ratios that `lmtp_tmle()` estimated for each strategy, which include the probability of staying in follow-up, multiplies them across visits, and computes the effective sample size at each visit, the squared sum of the weights over the sum of squared weights (@sec-ess). A patient who departs from the strategy, drops out, or dies gets a weight of 0 from then on, and a patient who follows the strategy despite a low probability of doing so gets a large one.
 
 ```{r}
 #| label: lmtp-ess
@@ -341,16 +341,16 @@ ess_table <- data.frame(
 ess_table
 ```
 
-A large gap between the number in follow-up and the effective sample size, or a large maximum weight, at any visit is the longitudinal analogue of the point-treatment positivity problem: the contrast is being carried by a small number of person-histories, and the confidence interval understates the true fragility. At the last visit the effective sample size is `r ess_table$ess_rule[10]` for the rule and `r ess_table$ess_never[10]` for never starting, out of `r format(ess_table$in_follow_up[10], big.mark = ",")` patients still in follow-up. The weights for never starting grow faster at the later visits, because patients whose CD4 count has fallen below 350 often start HAART, so few of them stay untreated through every later visit.
+If the effective sample size at any visit is far below the number in follow-up, or the maximum weight is large, a small number of person-histories carry the contrast and the confidence interval understates how fragile the estimate is. A few dominant person-histories are the longitudinal form of the point-treatment positivity problem. At the last visit the effective sample size is `r ess_table$ess_rule[10]` for the rule and `r ess_table$ess_never[10]` for never starting, out of `r format(ess_table$in_follow_up[10], big.mark = ",")` patients still in follow-up. The weights for never starting grow faster at the later visits, because patients whose CD4 count has fallen below 350 often start HAART, so few of them stay untreated through every later visit.
 
 
 ## Interpretation
 
 The support counts, the overlap ranges, and the effective sample size together say whether the contrast is estimable in this cohort. Whether it is worth acting on is a separate matter, and it turns on the estimand, the identifying assumptions, and the distance between the rule and observed practice.
 
-This estimand is policy-relevant in a way a static "always treat" intervention is not, since that intervention may be clinically impossible while this rule corresponds to something a clinician could actually follow. The estimate answers a concrete question: how many deaths per 100 patients over five years would starting HAART at the first CD4 count below 350 prevent, compared with never starting it? Never starting is no longer an option in practice. It is the common reference against which rules at different thresholds can be compared with each other.
+The rule is policy-relevant in a way a static "always treat" intervention is not, because treating everyone may be clinically impossible while a clinician could follow this rule. The estimate answers a concrete question: how many deaths per 100 patients over five years would starting HAART at the first CD4 count below 350 prevent, compared with never starting it? Never starting is no longer an option in practice. It is the common reference against which rules at different thresholds can be compared with each other.
 
-Whether that answer is causal depends on the identification assumptions. Sequential exchangeability (no unmeasured baseline or time-varying confounders of each visit's treatment or dropout), positivity at each visit, and consistency of the dynamic rule must all hold. If unmeasured factors such as substance use, housing instability, or clinic-specific prescribing norms affect both treatment timing and mortality, the estimate is biased regardless of the estimator.
+Whether that answer is causal depends on the identifying assumptions. Three must all hold: sequential exchangeability (no unmeasured baseline or time-varying confounders of each visit's treatment or dropout), positivity at each visit, and consistency of the dynamic rule. If unmeasured factors such as substance use, housing instability, or clinic-specific prescribing norms affect both treatment timing and mortality, the estimate is biased regardless of the estimator.
 
 How far the rule departs from observed practice sets the last limit. If few patients with CD4 < 350 were treated at that visit, the estimate relies on extrapolation. Varying the rule threshold (comparing CD4 < 200, CD4 < 350, and CD4 < 500) is one way to see whether the result holds across that range or is driven by sparse data in a particular region.
 
@@ -359,7 +359,7 @@ How far the rule departs from observed practice sets the last limit. If few pati
 
 ### Alternative rule thresholds
 
-The main analysis fixed the threshold at 350, so on its own it cannot say whether the result is a feature of the cohort or of that one cutoff. Running the analysis at several CD4 thresholds shows how the risk difference changes as initiation moves earlier. The helper below fits the rule at a given threshold and returns its risk difference against never starting, the effective sample size at the last visit, and the true risk difference from `true_risk()`. At 350 it reuses the main analysis's fit, which used the same rule and the same seed.
+The main analysis fixed the threshold at 350, so on its own it cannot say whether the result is a feature of the cohort or of that one threshold. Running the analysis at several CD4 thresholds shows how the risk difference changes as initiation moves earlier. The helper below fits the rule at a given threshold and returns its risk difference against never starting, the effective sample size at the last visit, and the true risk difference from `true_risk()`. At 350 it reuses the main analysis's fit, which used the same rule and the same seed.
 
 ```{r}
 #| label: lmtp-threshold-sweep
@@ -416,7 +416,7 @@ ggplot(threshold_results, aes(factor(threshold))) +
   theme(legend.position = "bottom")
 ```
 
-@fig-threshold-doseresponse plots the risk difference at each threshold against never starting. The estimated benefit grows as the threshold rises and initiation happens earlier, and so does the true benefit. The intervals are about as wide at every threshold, because most of their width comes from the risk under never starting, which all three contrasts share. Support differs more. At 500 the rule starts HAART in patients whose CD4 count is still between 350 and 500, and the effective sample size at the last visit falls to `r threshold_results$ess_last_visit[3]`, against `r threshold_results$ess_last_visit[2]` at 350 and `r threshold_results$ess_last_visit[1]` at 200. An estimate that became unstable or reversed at the highest thresholds would more likely reflect that loss of support than a real reversal of the clinical effect.
+@fig-threshold-doseresponse shows, for each threshold, the difference in risk between the rule and never starting. The estimated risk difference is `r threshold_results$risk_diff[threshold_results$threshold == 200]` at a threshold of 200, `r threshold_results$risk_diff[threshold_results$threshold == 350]` at 350, and `r threshold_results$risk_diff[threshold_results$threshold == 500]` at 500. The estimated benefit grows as the threshold rises and initiation happens earlier, and so does the true benefit. The intervals are about as wide at every threshold, because most of their width comes from the risk under never starting, which all three contrasts share. Support differs more. At 500 the rule starts HAART in patients whose CD4 count is still between 350 and 500, and the effective sample size at the last visit falls to `r threshold_results$ess_last_visit[3]`, against `r threshold_results$ess_last_visit[2]` at 350 and `r threshold_results$ess_last_visit[1]` at 200. An estimate that became unstable or reversed at the highest thresholds would more likely reflect that loss of support than a real reversal of the clinical effect.
 
 ```{r}
 #| include: false
@@ -437,20 +437,20 @@ saveRDS(
 
 ### Nuisance model sensitivity
 
-The `lmtp_tmle()` estimate is consistent if all the outcome regressions are correct, if all the treatment models (here, density ratios) are correct, or if the treatment models are correct up to some visit and the outcome regressions are correct for every visit after it. The choice of learner library therefore matters at any sample size. The stronger property, consistency when either model is correct at each visit separately, is sequential double robustness. It needs a sequentially doubly robust estimator such as `lmtp_sdr()` [@diaz2021lmtp]. Rerunning the analysis with different Super Learner libraries, say a main-terms logistic regression on its own against a richer library that includes random forests and penalized regression, shows how much the estimate depends on the nuisance fits. Large changes in the estimate across libraries suggest that the nuisance functions are poorly estimated and the result should be read cautiously.
+The `lmtp_tmle()` estimate is consistent if all the outcome regressions are correct, if all the treatment models (here, density ratios) are correct, or if the treatment models are correct up to some visit and the outcome regressions are correct for every visit after it. The stronger property, consistency when either model is correct at each visit separately, is sequential double robustness. It needs a sequentially doubly robust estimator such as `lmtp_sdr()` [@diaz2021lmtp]. Under either property, consistency depends on learners that can fit those models, and more data does not repair a library that cannot. The choice of learner library therefore matters at any sample size. To see how much the estimate depends on the nuisance fits, rerun the analysis with different Super Learner libraries, say a main-terms logistic regression on its own against a richer library that includes random forests and penalized regression. Large changes in the estimate across libraries suggest that the nuisance functions are poorly estimated and the result should be read cautiously.
 
 
 ## Lessons from this analysis
 
 Four features of this analysis carry over to any applied longitudinal workflow:
 
-1. **The causal question comes first.** The rule and its comparator were fixed in the protocol of @sec-roadmap before any model was fit. The estimand, a marginal risk difference between a threshold-based initiation rule and never starting, answers a question that clinicians and guideline developers care about.
+1. **We defined the rule and the estimand before fitting any model.** The rule and its comparator were fixed in the protocol of @sec-roadmap. The estimand, a marginal risk difference between a threshold-based initiation rule and never starting, answers a question that clinicians and guideline developers care about.
 
-2. **Longitudinal methods are necessary.** The treatment-confounder feedback between HAART and CD4 means no single regression can correctly estimate the effect of a dynamic rule (@sec-longitudinal-confounding). The `lmtp` framework handles this by fitting the outcome regressions and the treatment and censoring mechanisms sequentially, visit by visit.
+2. **We used a longitudinal estimator because CD4 and HAART affect each other over time.** The treatment-confounder feedback between HAART and CD4 means no single regression can correctly estimate the effect of a dynamic rule (@sec-longitudinal-confounding). The `lmtp` framework handles this by fitting the outcome regressions and the treatment and censoring mechanisms sequentially, visit by visit.
 
-3. **Diagnostics matter as much as estimation.** Whether the dynamic rule is well-supported by the data, whether positivity holds at each time point, and whether the influence of individual observations is bounded all determine whether the estimate is credible. A precisely estimated quantity from a poorly supported intervention is not useful.
+3. **We checked whether the data support the rule.** Whether the estimate is credible depends on whether the rule differs from observed practice, whether positivity holds at each visit for the patients the rule would treat, and whether a few person-histories dominate the weights. A precise estimate is not useful when the data poorly support the rule.
 
-4. **Interpretation requires restraint.** The estimate is a causal claim only if the identification assumptions hold, for dropout as well as for treatment. In observational HIV cohort data, unmeasured confounding from clinical judgment, adherence patterns, and social determinants of health is a real concern. Sensitivity analysis and negative controls (@sec-sensitivity-analysis) are part of the analysis, not optional additions to it.
+4. **We read the estimate as causal only under the identifying assumptions.** The estimate is a causal claim only if the identifying assumptions hold, for dropout as well as for treatment. In observational HIV cohort data, unmeasured confounding from clinical judgment, adherence patterns, and social determinants of health is a real concern. Sensitivity analysis and negative controls (@sec-sensitivity-analysis) are part of the analysis, not optional additions to it.
 
 
 ## What comes next

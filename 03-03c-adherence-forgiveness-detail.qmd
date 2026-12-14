@@ -17,31 +17,31 @@ knitr::opts_chunk$set(
 library(tidyverse)
 ```
 
-This appendix extends @sec-adherence-shift. It holds the data-generating process of the simulated cohort, reference code for the static regime, the cross-regimen risk difference and the quantile shift, and the definition of the forgiveness curve. As in that chapter, "the study" is the methods study of adherence and forgiveness whose data-generating process the simulation reproduces.
+This appendix extends @sec-adherence-shift. It holds the data-generating process of the simulated cohort, reference code for the static regime, the cross-regimen risk difference and the quantile shift, and the definition of the forgiveness curve. As in that chapter, "the source study" is the methods study of adherence and forgiveness whose data-generating process the simulation reproduces.
 
 
 ## The data-generating process
 
 Forgiveness is defined by a counterfactual, so an estimate of it can only be checked against a truth we fixed ourselves. That is why the data here are simulated: in @sec-adherence-shift we compare the estimates with the values the simulation was built to produce.
 
-The simulation generates longitudinal data in 90-day blocks (K = 3 blocks). The data-generating process builds in treatment-confounder feedback: poor adherence worsens health (higher L), and worse health reduces future adherence. Drug assignment is confounded by baseline severity, since sicker patients are channeled toward Drug A. That confounding by indication is the study's primary scenario, and setting `kappaW = 0` recovers a randomized trial. Drug A is more forgiving at low adherence levels, encoded through a drug-by-adherence interaction in the failure hazard.
+The simulation generates longitudinal data in 90-day blocks (K = 3 blocks). The data-generating process builds in treatment-confounder feedback: poor adherence worsens health (higher L), and worse health reduces future adherence. Drug assignment is confounded by baseline severity, since sicker patients are channeled toward Drug A. That confounding by indication is the source study's primary scenario. A drug-by-adherence interaction in the failure hazard makes Drug A more forgiving at low adherence levels.
 
-The code below reproduces the study's data-generating process at its default parameters, simplified for teaching. The latent adherence residual is independent across blocks, which is the study's default `rho = 0`. We leave out the study's optional censoring, first-order autoregressive persistence, differential tolerability, and extra confounding. Confounding by indication stays in place.
+The code below reproduces the source study's data-generating process at its default parameters, simplified for teaching. The latent adherence residual is independent across blocks, which is the source study's default `rho = 0`. We leave out the source study's optional censoring, first-order autoregressive persistence, differential tolerability, and extra confounding. Confounding by indication stays in place.
 
 ```{r}
 #| label: sim-dgp
 #| file: _data/simulate-adherence-cohort.R
 ```
 
-The features of this data-generating process that drive @sec-adherence-shift are the confounding by indication, the feedback between adherence and health, and the drug-by-adherence interaction that encodes forgiveness.
+Three features of this data-generating process drive @sec-adherence-shift: confounding by indication, feedback between adherence and health, and the drug-by-adherence interaction that encodes forgiveness.
 
 Drug assignment is confounded by indication. It depends on baseline severity through `A0 ~ Bernoulli(plogis(kappaW * W0))`, so sicker patients (higher `W0`) are more likely to start Drug A. Setting `kappaW = 0` reproduces a randomized trial in which `A0` is a coin flip independent of severity.
 
-Adherence and health then act on each other, which is treatment-confounder feedback. Poor adherence (a low proportion of days covered, PDC) at block $t-1$ worsens health ($L_t$). Worse health in turn reduces adherence in the block after $t$ (through `alphaL`) and independently increases failure risk (through `gammaL`). This is the feedback structure discussed in @sec-longitudinal-confounding.
+Adherence and health then act on each other, which is the treatment-confounder feedback of @sec-longitudinal-confounding. Poor adherence (a low proportion of days covered, PDC) at block $t-1$ worsens health ($L_t$). Worse health in block $t$ then raises failure risk in that block (through `gammaL`) and reduces adherence in block $t+1$ (through `alphaL`).
 
-Forgiveness itself enters as a drug-by-adherence interaction. The parameter `gammaAP = -1.20` makes Drug A's penalty for poor adherence smaller than Drug B's. At high adherence the two drugs perform similarly, and at low adherence Drug A is more forgiving. This interaction is what makes the forgiveness curve differ between drugs.
+Forgiveness itself enters as a drug-by-adherence interaction. The parameter `gammaAP = -1.20` makes Drug A's penalty for poor adherence smaller than Drug B's. At high adherence the two drugs perform similarly, and at low adherence Drug A is more forgiving.
 
-`lmtp`'s survival mode requires the failure indicator to stay at 1 once a patient fails, the absorbing state, and `simulate_adherence_data()` already carries it forward. `lmtp` also fits each block only on patients still at risk. The post-failure adherence and health values left in `dat` therefore never enter the fit, and the study's extra step of setting them to `NA` is not needed here.
+Once a patient fails, `simulate_adherence_data()` keeps the failure indicator at 1 in every later block, which is the absorbing-state coding that the survival mode of `lmtp` requires. `lmtp` also fits each block only on patients still at risk. The post-failure adherence and health values left in `dat` therefore never enter the fit, and the source study's extra step of setting them to `NA` is not needed here.
 
 What does the cohort look like before any causal method is brought to it? The table below summarizes it by drug.
 
@@ -59,12 +59,12 @@ dat |>
   as.data.frame()
 ```
 
-Read this table as a description of the observed cohort, not as a forgiveness estimate. Taken at face value, Drug B looks like the better regimen: its patients have higher mean adherence in the first block and a lower crude failure percentage than Drug A's. That ranking is misleading. It inverts the underlying pharmacology, since Drug A is the more forgiving drug by construction (the `gammaAP = -1.20` interaction). The reason is confounding by indication. Sicker patients (higher `W0`) are channeled toward Drug A, so the Drug A row is enriched for patients who were always at higher risk. Those patients also adhere less well, partly because they are sicker and partly because Drug A itself modestly lowers adherence (`alphaA`). The two drug groups are not exchangeable, so any crude difference in adherence or failure between the rows mixes the drugs' pharmacology with the difference in who received each drug. Recovering forgiveness takes the methods developed in @sec-adherence-shift.
+Read this table as a description of the observed cohort, not as a forgiveness estimate. Taken at face value, Drug B looks like the better regimen: its patients have higher mean adherence in the first block and a lower crude failure percentage than Drug A's. That ranking inverts the underlying pharmacology, since Drug A is the more forgiving drug by construction (the `gammaAP = -1.20` interaction), and it arises because drug assignment is confounded by indication. Sicker patients (higher `W0`) are channeled toward Drug A, so the Drug A row is enriched for patients who were always at higher risk. Patients on Drug A also adhere less well, partly because they are sicker and partly because Drug A itself modestly lowers adherence (`alphaA`). The two drug groups are not exchangeable, so any crude difference in adherence or failure between the rows mixes the drugs' pharmacology with the difference in who received each drug.
 
 
 ## Reference fits for other regimes
 
-The study's fits of the static regime, the cross-regimen risk difference and the quantile shift are heavy to run, so the code in this section is shown but not run. It uses the node names and the learner library from the shared setup chunk of @sec-adherence-shift, and the cross-regimen fit also uses `feasible_add_rule()` from the capped additive shift there.
+The source study's fits of the static regime, the cross-regimen risk difference and the quantile shift are heavy to run, so the code in this section is shown but not run. It uses the node names and the learner library from the shared setup chunk of @sec-adherence-shift, and the cross-regimen fit also uses `feasible_add_rule()` from the capped additive shift there.
 
 ### Static regime: a point on the forgiveness curve
 
@@ -92,9 +92,9 @@ fit_static_A <- lmtp_tmle(
 
 A banded static regime gives the risk for one band of adherence, so it traces the forgiveness curve only coarsely, and the support counts in @sec-adherence-shift show that the extreme bands rest on little data.
 
-### Cross-regimen risk difference: the forgiveness estimand
+### Cross-regimen risk difference
 
-The study's main quantity is a cross-regimen risk difference. It comes from a *joint* intervention that sets the drug and applies the adherence regime at once. The code below prepends `A0` as the first treatment node and uses the single absorbing binomial outcome `Y_final`, so the estimate is the failure risk directly. It also fits both drug arms on the *same* patients, so their influence functions align before they are contrasted.
+The source study's main quantity is a cross-regimen risk difference. It comes from a *joint* intervention that sets the drug and applies the adherence regime at once. The code below prepends `A0` as the first treatment node and uses the single absorbing binomial outcome `Y_final`, so the estimate is the failure risk directly. It also fits both drug arms on the *same* patients, so their influence functions align before they are contrasted.
 
 ```{r}
 #| label: lmtp-rd
@@ -121,11 +121,11 @@ fit_B <- fit_joint_arm(dat, target_drug = 0)   # Drug B under the regime
 lmtp_contrast(fit_A, ref = fit_B, type = "additive")
 ```
 
-This cross-regimen risk difference is the forgiveness estimand. It asks how much the failure risk differs between drugs when both arms are held to the same adherence regime, so the adherence rule is fixed and only the drug changes. The shift-versus-natural contrast within a single arm, `lmtp_contrast(fit_shift, ref = fit_natural, type = "additive")`, does the opposite: it leaves the drug as observed and changes the adherence rule, which answers the policy question "what would a universal 5 percentage point adherence program achieve?". A static-regime risk difference would swap the arm's adherence rule for a static one, which needs adherence in bands, for the reason given under the static regime above.
+This cross-regimen risk difference is the source study's measure of how the two drugs differ in forgiveness. It asks how much the failure risk differs between the drugs when both are held to the same adherence regime, so that only the drug changes. In the whole cohort, the contrast of the shift against natural adherence does the opposite. It leaves the drug as observed and changes the adherence rule, which answers the policy question "what would a universal 5 percentage point adherence program achieve?". The call is `lmtp_contrast(fit_shift, ref = fit_natural, type = "additive")`. A static-regime risk difference would replace the adherence rule inside `fit_joint_arm()` with a static one, which both drug arms would then use. The static rule needs adherence in bands, for the reason given under the static regime above.
 
 ### Quantile shift intervention
 
-The quantile shift maps each Drug B patient's PDC to the matching quantile of Drug A's PDC, block by block, so a patient at the 30th percentile of Drug B's adherence moves to the 30th percentile of Drug A's. Like the capped additive shift, this rule is defined relative to the patient's own natural value of adherence, here through that patient's rank within their own drug's distribution.
+The quantile shift maps each Drug B patient's PDC to the matching quantile of Drug A's PDC, block by block, so a patient at the 30th percentile of Drug B's adherence moves to the 30th percentile of Drug A's. Like the feasible shift, this rule is defined relative to the patient's own natural value of adherence, here through that patient's rank within their own drug's distribution.
 
 ```{r}
 #| label: lmtp-quantile
@@ -165,9 +165,7 @@ $$
 
 Here $Y(d, \overline{\text{PDC}} = a)$ is the failure outcome under a joint intervention that gives drug $d$ and sets adherence to $a$ at every block. So $r_d(a)$ is the risk the whole cohort would face on drug $d$ with adherence held at $a$, and $r_1(a) - r_0(a)$, Drug A minus Drug B, compares the two drugs at the same adherence. The oracle curves in @sec-adherence-shift are computed this way, by giving every simulated patient the drug. A flat $r_d(\cdot)$ means a forgiving drug, and a steep one means that small adherence drops produce large differences in failure risk.
 
-Static-regime L-TMLE estimates this curve only at bands of adherence, for the reason given under the static regime above. The longitudinal modified treatment policy (LMTP) shift estimates something other than a point on the curve: the marginal benefit of a small adherence improvement, integrated over the observed adherence distribution.
-
-The curve is therefore well estimated only where positivity is adequate, which, as the support counts in @sec-adherence-shift showed, excludes the extremes.
+Static-regime L-TMLE estimates this curve only at bands of adherence, for the reason given under the static regime above. The feasible shift estimates something other than a point on the curve: the marginal benefit of a small adherence improvement, integrated over the observed adherence distribution.
 
 
 ## Interpretation

@@ -30,14 +30,14 @@ essentially *always* started on HAART under the guidelines in force at the time.
 A small number who never initiated despite meeting those criteria were unlike
 anyone else in the cohort. Those untreated, very-low-CD4 patients had
 propensity scores near 1. Their probability of going untreated was therefore near zero,
-and their inverse-probability weights were enormous. A small number of them dominated
+and their inverse-probability weights were enormous. Those few patients dominated
 the entire estimate.
 
 The problem was a **positivity violation**: the data contained patient profiles for
 which one of the two treatments was never, or almost never, observed. No model can
 supply information that the data do not contain, however flexible that model is.
 
-We introduced positivity in @sec-roadmap and saw weight instability in @sec-iptw. Positivity is often the reason a causal analysis fails, and its diagnostics are easier to learn in one place than in pieces.
+We introduced positivity in @sec-roadmap and saw weight instability in @sec-iptw. This chapter returns to positivity because its violations are often the reason a causal analysis fails, and the diagnostics for them are easier to learn in one place than in pieces.
 
 ::: {.callout-note}
 ## Learning objectives
@@ -103,10 +103,9 @@ Stable estimation relies on a stronger condition, **strong positivity**: there e
 
 ## Structural vs. practical positivity violations {#sec-structural-vs-practical}
 
-Not every positivity violation calls for the same response, so the first question to ask
-about one is whether it comes from the world or from the sample. The distinction between
-structural and practical violations [@westreichcole2010positivity] sorts those two cases,
-and the appropriate response differs between them.
+The right response to a positivity violation depends on its kind, so first ask
+whether the treatment is impossible for some patients (a structural violation)
+or possible but rarely observed in the sample (a practical violation) [@westreichcole2010positivity].
 
 ### Structural violations
 
@@ -136,9 +135,9 @@ strata.
 | Patients with severe liver disease rarely prescribed a drug cleared by the liver | Clinical caution, not prohibition |
 | Patients at small rural sites rarely receive complex interventions | Resource constraints |
 
-Practical violations are harder to detect than structural ones. Nothing prohibits the
-treatment in those strata. It almost never happens there, and no part of the
-output announces that the estimator is being forced to extrapolate.
+Practical violations are harder to detect than structural ones. In the affected strata nothing prohibits the
+treatment, but patients almost never receive it, and nothing the software prints
+says that the estimator is being forced to extrapolate there.
 
 ::: {.callout-warning}
 ## Adjustment sets and positivity
@@ -212,7 +211,7 @@ treatment model gives those patients a small chance of treatment, so that empty 
 practical violation, one that a larger sample could fill. The simulation therefore
 has near-violations of positivity across most of the cohort, each from a shortage of
 treated patients, and no region where treatment is impossible. The rest of this section
-asks how much of that each diagnostic recovers.
+asks how much of that pattern each diagnostic recovers.
 
 ### Propensity score density plots
 
@@ -282,25 +281,25 @@ arm. A single ESS pooled over both arms depends on how the weights are scaled.
 There is no universal cutoff. The rough guides below are a starting point rather than a
 standard.
 
-- **ESS < 50% of actual sample size.** Treat this as a warning flag and inspect the weights.
-- **ESS < 20% of actual sample size.** Treat this as a serious concern, and consider weight truncation or restricting the population to the overlap region.
-- **ESS far below n for one group but not the other.** This is asymmetric positivity, which often means one treatment direction has poor support.
+- **ESS below 50% of the number of patients in the arm.** Treat this as a warning flag and inspect the weights.
+- **ESS below 20% of the number of patients in the arm.** Treat this as a serious concern, and consider weight truncation or restricting the population to the overlap region.
+- **ESS far below the number of patients in one arm but not the other.** This is an asymmetric positivity problem, which often means that one arm has poor support and the other does not.
 
 ::: {.callout-important}
 ## Limits of the effective sample size
 
 A healthy ESS does not guarantee that positivity holds everywhere. A few problematic
 strata can be masked by many well-behaved ones. Always pair ESS with the overlap plots
-and covariate-specific tables shown above.
+and covariate-by-treatment tables shown above.
 :::
 
 ### A reusable data-support report
 
 These checks belong together, because you want all of them before you trust any weighted
-or standardized estimate. The function below bundles them into one routine. Pass it the
-treatment, the estimated propensity score, and a covariate frame. It returns the
-propensity mass in the tails, the largest stabilized weight, the effective sample size in
-each arm, and the covariate balance before and after weighting.
+or standardized estimate. The function below takes the
+treatment, the estimated propensity score, and a covariate frame, and returns four further
+summaries: the propensity mass in the tails, the largest stabilized weight, the effective
+sample size in each arm, and the covariate balance before and after weighting.
 
 ```{r}
 #| code-fold: show
@@ -327,14 +326,14 @@ data_support_report <- function(A, ps, W) {
 data_support_report(dat$A, dat$ps_hat, dat[, c("age", "severity")])
 ```
 
-Read the output as a checklist. Any appreciable mass with a propensity below 0.05 or above 0.95 flags patients with little counterfactual support. A maximum stabilized weight in the tens or hundreds, or an effective sample size far below the nominal count in either arm, means a few patients dominate that arm. The standardized mean differences should shrink toward zero after weighting. A covariate whose imbalance persists is one the weights failed to balance, which sends you back to the propensity model.
+Read the output as a checklist. When an appreciable share of patients have an estimated propensity score below 0.05 or above 0.95, those patients have little counterfactual support. When the maximum stabilized weight is in the tens or hundreds, or an arm's effective sample size is far below its nominal count, a few patients dominate their arm. The standardized mean differences should shrink toward zero after weighting, and a covariate whose imbalance persists sends you back to the propensity model.
 
-This cohort trips three of those flags at once. A large share of patients have an
-estimated propensity below 0.05, the treated arm's effective sample size is a small
+This cohort trips four of those flags at once. A large share of patients have an
+estimated propensity below 0.05, the largest stabilized weight is `r data_support_report(dat$A, dat$ps_hat, dat[, c("age", "severity")])$max_stab_weight`, the treated arm's effective sample size is a small
 fraction of the number of patients actually treated, and the imbalance in age shrinks
 under weighting without going away. The untreated arm's effective sample size stays close
 to the number of untreated patients. That is the asymmetric pattern of the third guide
-above: support is poor in one treatment direction and adequate in the other. The covariate-by-treatment cell table above
+above: the treated arm has poor support and the untreated arm has adequate support. The covariate-by-treatment cell table above
 complements the report by exposing empty cells, though only subject knowledge can say
 whether a zero is structural or practical.
 
@@ -347,8 +346,8 @@ risk-difference scale, in the same simulated cohort, and differ only in how they
 propensity score and the outcome model. In real data you do not know the true effect, and
 the *stability* and *plausibility* of the estimates are the only signals you have. Here we
 wrote the outcome model ourselves, so we can also check each estimate against the truth.
-We average each patient's true risk difference over a very large population drawn from the
-same covariate distribution.
+To compute the truth, we draw a very large population from the same covariate distribution
+and average each patient's true risk difference over it.
 
 ```{r}
 #| code-fold: true
@@ -402,7 +401,7 @@ ate_iptw <- dat |>
 cat("IPTW ATE estimate:", round(ate_iptw, 3), "\n")
 ```
 
-The IPTW estimate, `r round(ate_iptw, 3)`, falls on the wrong side of zero. The true ATE is `r round(true_ate, 3)`. Only `r sum(dat$A)` patients were treated and the largest weight is `r round(max(dat$ipw))`, so the estimate depends heavily on which few older or sicker patients happened to be treated. Another draw from the same model could miss just as far in the other direction. This is **finite-sample instability**, and it can come with bias as well [@petersen2012positivity], both driven by near-violations of positivity.
+The IPTW estimate is `r round(ate_iptw, 3)` and the true ATE is `r round(true_ate, 3)`, so the estimate has the wrong sign. Only `r sum(dat$A)` patients were treated and the largest weight is `r round(max(dat$ipw))`, so the estimate depends heavily on which few older or sicker patients happened to be treated. Another draw from the same model could miss just as far in the other direction. This is **finite-sample instability**, and it can come with bias as well [@petersen2012positivity], both driven by near-violations of positivity.
 
 ### G-computation: extrapolation
 
@@ -446,13 +445,13 @@ change estimators.
 ## Practical responses to positivity violations {#sec-responses}
 
 Each response below changes something: the population you target, the weights you use, or
-the intervention you ask about. Which one changes the estimand, and how, matters more than
-which one is easiest to run.
+the intervention you ask about. When you choose among them, give more weight to whether and how each one changes the estimand
+than to how much work it takes.
 
 ### Redefine the target population
 
-The most direct response is to restrict the analysis to the population where
-overlap exists [@crump2009trimming]. This changes the *question* you are asking, and it
+The most direct response is to trim the population, that is, to restrict the analysis
+to the patients for whom overlap exists [@crump2009trimming]. This changes the *question* you are asking, and it
 leaves the estimator alone.
 
 ```{r}
@@ -474,7 +473,7 @@ cat("True ATE, trimmed population:", round(true_ate_trimmed, 3), "\n")
 You are now estimating the ATE for the sub-population with adequate
 support, not the full population. Say so clearly in the write-up.
 
-The change of question is large here. The patients who remain after trimming all have low severity and are younger on average (mean age `r round(mean(dat_trimmed$age))` against `r round(mean(dat$age))`), and in them treatment has almost no effect: the true ATE in the trimmed population is `r round(true_ate_trimmed, 3)`, against `r round(true_ate, 3)` in the full population.
+Here trimming changes the question a great deal, because the patients who remain all have low severity and are younger on average (mean age `r round(mean(dat_trimmed$age))` against `r round(mean(dat$age))`), and in them treatment has almost no effect: the true ATE in the trimmed population is `r round(true_ate_trimmed, 3)`, against `r round(true_ate, 3)` in the full population.
 
 ### Weight truncation with sensitivity analysis {#sec-truncation-tradeoff}
 
@@ -482,15 +481,15 @@ If trimming the population is not desirable, you can truncate (cap) the IPTW wei
 a threshold instead, which replaces every weight beyond that point with the value at it.
 Truncation (also called "winsorizing") reduces variance at the cost of introducing some bias [@cole2008ipw].
 
-- **Without truncation**: consistent under correct propensity model specification, positivity, and regularity conditions, but finite-sample variance may be large enough to render confidence intervals uninformatively wide
+- **Without truncation**: the estimator is consistent if the propensity score model is correctly specified, positivity holds, and regularity conditions are met, but in a finite sample its variance may be large enough that the confidence interval is too wide to be informative
 - **With truncation**: introduces some bias (capped weights no longer fully balance the measured confounders, so some confounding remains), yet often achieves lower mean squared error
 
 Truncation keeps every patient and only caps their weights, so it estimates the original ATE, with some bias, and does not target the ATE in a subpopulation.
 
 There is no single "right" truncation threshold. Common choices are the 1st and 99th
-percentiles of the weights or a fixed value such as 10 or 20. The cost is not fixed: it
-depends on how many patients the cap reaches, so the way to find out is to try several
-thresholds and watch how the estimate moves [@cole2008ipw; @hernan2025whatif].
+percentiles of the weights or a fixed value such as 10 or 20. The cost
+depends on how many patients the cap reaches, so to learn what truncation costs in your data,
+try several thresholds and watch how the estimate moves [@cole2008ipw; @hernan2025whatif].
 
 ```{r}
 #| code-fold: true
@@ -544,15 +543,15 @@ ggplot(results_plot, aes(x = threshold, y = ate_estimate)) +
 
 If the ATE estimate barely moves as you relax the truncation threshold, the result is probably not driven by a few extreme weights. Even then, a flat curve cannot reveal strata with no treated patients at all, because in those strata there is no large weight to cap. If the estimate swings widely, the causal conclusion hangs on a few patients with near-zero propensity scores, and you should be cautious.
 
-In @fig-truncation-sensitivity the estimate moves between `r round(min(results$ate_estimate), 3)` and `r round(max(results$ate_estimate), 3)` with no steady trend, so this is the second case. Every estimate on the curve is also negative, while the true ATE is `r round(true_ate, 3)`. Truncation trades variance for bias toward the unweighted contrast, so even a flat curve would not have meant a correct answer.
+In @fig-truncation-sensitivity the estimate moves between `r round(min(results$ate_estimate), 3)` and `r round(max(results$ate_estimate), 3)` with no steady trend, so here the estimate swings and the conclusion depends on a few patients with near-zero propensity scores. Every estimate on the curve is also negative, while the true ATE is `r round(true_ate, 3)`. Truncation trades variance for bias toward the unweighted contrast, so even a flat curve would not have meant a correct answer.
 
 ### Modified treatment policies and stochastic interventions
 
-Instead of asking "What if everyone received treatment?", you can ask what would happen
-under a modified treatment policy, which changes each patient's treatment by a rule that
-can depend on the treatment they would otherwise receive (@sec-roadmap), or under a stochastic
-intervention such as "What if everyone's probability of treatment were shifted slightly
-upward?" Both questions avoid counterfactual scenarios that violate positivity, and
+Instead of asking "What if everyone received treatment?", you can ask what would happen
+under a modified treatment policy, which changes each patient's treatment by a rule that
+can depend on the treatment they would otherwise receive (@sec-roadmap), or under a stochastic
+intervention such as "What if everyone's probability of treatment were shifted slightly
+upward?" Both questions avoid counterfactual scenarios that violate positivity, and
 @sec-adherence-shift works through them in detail.
 
 ### A remedies decision guide
@@ -564,14 +563,14 @@ The response follows from the diagnosis rather than from preference. The table b
 | A few extreme weights, estimate stable under truncation | Truncate and report a truncation sensitivity curve | None; the target stays the ATE, but the estimate is biased toward the unweighted contrast |
 | A region of covariate space with no overlap | Restrict to the overlap region | The target becomes the ATE in the overlap population |
 | The question is about the treated, and treated patients are sparse but each has untreated counterparts | Target the average treatment effect among the treated (ATT) rather than the ATE | The question narrows to the treated |
-| A static "treat everyone" regime has no support | Switch to a stochastic or modified treatment policy (@sec-adherence-shift) | The target becomes a feasible, support-respecting intervention |
+| A static "treat everyone" regime has no support | Switch to a stochastic intervention or a modified treatment policy (@sec-adherence-shift) | The target becomes a feasible, support-respecting intervention |
 
 A positivity problem means the data cannot answer the original question. The defensible move is to answer a nearby question the data can support, and to state plainly which question that is.
 
 ### What to report
 
-When positivity problems remain after reasonable adjustments, the most important
-response is transparency. Report each of the following:
+When positivity problems remain after you have tried the responses above,
+report them, and include each of the following in the report:
 
 - The proportion of patients in low-overlap regions.
 - The maximum and 99th-percentile IPTW weights.
@@ -597,12 +596,13 @@ response is transparency. Report each of the following:
 3. **Diagnosis toolkit.** Three checks locate a positivity problem: propensity score
    overlap plots, covariate-by-treatment tables, and the effective sample size.
 
-4. **All estimators suffer.** IPTW shows the problem as extreme weights, g-computation
+4. **Positivity violations affect every estimator.** IPTW shows the problem as extreme weights, g-computation
    leaves no visible trace of it because the model extrapolates silently, and TMLE shows
    it in the clever covariate.
 
-5. **Practical responses.** Restrict to the overlap population, truncate weights with
-   sensitivity analysis, consider shift interventions, and report the limitations openly.
+5. **Practical responses.** Restrict to the overlap population, truncate the weights and
+   report how the estimate changes across truncation thresholds, consider modified treatment
+   policies, and report the limitations openly.
 :::
 
 ---
@@ -633,9 +633,8 @@ propensity scores between 0.15 and 0.85, but 5% of treated patients have scores 
 <summary>Show answer</summary>
 
 Start by investigating *who* those 5% are. Check which covariate patterns produce
-near-zero propensity scores, and ask whether those patients belong in the target
-population at all, which would be a structural violation, or whether treatment is merely
-rare there, which would be a practical one. Then consider three responses.
+near-zero propensity scores. These patients were treated, so treatment is possible for
+patients like them, and the violation is practical, not structural. Then consider three responses.
 
 - Restrict to the overlap region (a propensity score above 0.02, or a stricter bound).
   That changes the estimand to the sub-population with adequate support.
@@ -648,18 +647,18 @@ is poorly supported by the data.
 
 </details>
 
-**Question 3.** Your effective sample size is 900 out of 1,000 actual patients. Does
+**Question 3.** In each arm, the effective sample size is about 90% of the number of patients. Does
 this mean positivity holds?
 
 <details>
 <summary>Show answer</summary>
 
-Not necessarily. ESS is a global summary of the weights that exist. Suppose 50 patients
+Not necessarily. ESS summarizes the weights of the patients who are in the data, so a stratum with no treated patients adds no large weight to it. Suppose 50 patients
 in one stratum all went untreated because treatment is almost never given there. Each of
 them gets a weight near 1, so the ESS stays high, yet the data contain no treated
 patients to compare them with. A small subgroup can have severe positivity problems that
 do not show up in a summary dominated by well-behaved strata. Always supplement ESS with
-overlap plots and covariate-specific tables to find localized problems.
+overlap plots and covariate-by-treatment tables to find localized problems.
 
 </details>
 

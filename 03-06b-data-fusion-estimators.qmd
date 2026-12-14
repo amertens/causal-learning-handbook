@@ -18,7 +18,7 @@ $$
 \tilde{\Psi}(P_0) = E\big[E(Y \mid W, A = 1) - E(Y \mid W, A = 0)\big]
 $$
 
-This pools the outcome regression across both studies. When the conditional mean outcome differs between studies ($E(Y(a) \mid S = 1, W) \neq E(Y(a) \mid W)$), the pooled-ATE is a different quantity from the RCT-ATE defined next, so an estimator consistent for it is biased for the RCT-ATE.
+This pools the outcome regression across both studies.
 
 The **RCT-ATE** estimand uses only the trial's outcome model and averages it over the covariate distribution of the pooled data, trial and external patients together:
 
@@ -28,7 +28,9 @@ $$
 
 Under the assumptions of @sec-hybrid-assumptions, $\Psi(P_0)$ is the ATE in that pooled population.
 
-The **bias** is the difference:
+This is the trial's conditional effect averaged over everyone in the combined data. It equals the SATE of @sec-transport-targets when the trial and the external patients have the same covariate distribution, or when the effect does not vary with $W$.
+
+When the conditional mean outcome differs between studies ($E(Y(a) \mid S = 1, W) \neq E(Y(a) \mid W)$), the pooled-ATE and the RCT-ATE are different quantities, so an estimator that is consistent for the pooled-ATE is biased for the RCT-ATE. The **bias** is the difference:
 
 $$
 \Psi^{\#}(P_0) = \tilde{\Psi}(P_0) - \Psi(P_0)
@@ -43,7 +45,7 @@ The insight behind both methods is that combining RCT and RWD involves a tradeof
 - **Variance reduction**: More data reduces the variance of the treatment effect estimate. The RWD contributes information about the outcome regression $E(Y \mid W, A)$, which sharpens outcome prediction.
 - **Bias introduction**: If the RWD outcome model differs from the RCT's, pooling introduces a bias equal to $\Psi^{\#}$.
 
-The right strategy depends on whether the bias is small enough relative to the variance reduction. Pooling helps when $|\Psi^{\#}|^2$ is smaller than the variance reduction from pooling, and hurts otherwise. ES-CV-TMLE and A-TMLE handle this tradeoff differently, as summarized in @sec-when-to-use-which.
+Pooling helps when $|\Psi^{\#}|^2$ is smaller than the variance reduction from pooling, and hurts otherwise. ES-CV-TMLE and A-TMLE handle this tradeoff differently, as summarized in @sec-when-to-use-which.
 
 ---
 
@@ -56,7 +58,7 @@ Before applying ES-CV-TMLE or A-TMLE, confirm that the RCT and RWD populations h
 3. **Match** each RCT patient with $K$ external patients on the enrollment score (e.g., $K = 3$ nearest-neighbor matching).
 4. **Within the matched sample**, estimate the RWD propensity score and optionally apply additional matching.
 
-This two-stage matching holds the trial enrollment score and the RWD propensity score roughly constant across the analysis sample, which may improve the finite-sample robustness of both ES-CV-TMLE and A-TMLE.
+Steps 3 and 4 match first on the trial enrollment score and then on the RWD propensity score, so both scores are roughly constant across the analysis sample, which may make both ES-CV-TMLE and A-TMLE more robust in finite samples.
 
 ---
 
@@ -65,7 +67,7 @@ This two-stage matching holds the trial enrollment score and the RWD propensity 
 ### Algorithm step by step
 
 1. **Split** the combined (RCT + RWD) dataset into V cross-validation folds.
-2. **In each training fold**, fit outcome regressions, treatment mechanisms, and study enrollment models. Compute the ATE under two "experiments": (a) RCT data only, (b) RCT + RWD pooled.
+2. **In each training fold**, fit the outcome regression, the treatment mechanism, and a model for the study indicator $S$. Compute the ATE under two "experiments": (a) RCT data only, (b) RCT + RWD pooled.
 3. **Evaluate** a selection criterion for each experiment: estimated bias$^2$ + variance. The bias is estimated from the discrepancy between the RCT-only and pooled outcome models. Optionally, a negative control outcome (NCO) can sharpen the bias estimate.
 4. **Select** the experiment that minimizes the criterion in each fold.
 5. **In the validation fold**, estimate the ATE using TMLE for the selected experiment.
@@ -133,7 +135,7 @@ Four arguments carry most of the setup:
 
 - `txinrwd = TRUE`: The active treatment is available in the external data.
 - `comparisons = list(c(1), c(1, 0))`: Compare two experiments: RCT only ($S = 1$) vs. RCT + RWD ($S \in \{1, 0\}$).
-- `NCO = "Nlt18scale"`: Negative control outcome (household members $\leq 18$), which should not be affected by sanitation intervention.
+- `NCO = "Nlt18scale"`: Negative control outcome (household members $\leq 18$), which the sanitation intervention should not affect.
 - `V = 10`: 10-fold cross-validation.
 
 With unbiased external data, the selector without the negative control outcome includes the external data in `r round(100 * results_unbiased$proportionselected$b2v)`% of the folds, and the selector with it in `r round(100 * results_unbiased$proportionselected$ncobias)`%. The estimated ATE is `r round(results_unbiased$ATE$b2v, 3)` (95% CI `r round(results_unbiased$CI$b2v[1], 3)` to `r round(results_unbiased$CI$b2v[2], 3)`) without the negative control outcome and `r round(results_unbiased$ATE$ncobias, 3)` (`r round(results_unbiased$CI$ncobias[1], 3)` to `r round(results_unbiased$CI$ncobias[2], 3)`) with it.
@@ -172,13 +174,13 @@ results_biased <- ES.cvtmle(
 print(results_biased)
 ```
 
-This second call also sets `adjustnco = TRUE`, which adds the negative control outcome as a covariate in the outcome regression, as a proxy for the unmeasured confounder. The NCO-based selector (printed as "With NCO") runs in both analyses, because it needs only the `NCO` argument. With biased external data, the selector includes the external data in `r round(100 * results_biased$proportionselected$b2v)`% of the folds without the negative control outcome and in `r round(100 * results_biased$proportionselected$ncobias)`% with it, and keeps the RCT alone in the other folds. The estimated ATE is `r round(results_biased$ATE$b2v, 3)` (95% CI `r round(results_biased$CI$b2v[1], 3)` to `r round(results_biased$CI$b2v[2], 3)`) without the negative control outcome and `r round(results_biased$ATE$ncobias, 3)` (`r round(results_biased$CI$ncobias[1], 3)` to `r round(results_biased$CI$ncobias[2], 3)`) with it. The trial sample is the same in both analyses, and both selectors admit the biased external data in fewer folds than the unbiased data.
+This second call also sets `adjustnco = TRUE` (the first set it to `FALSE`). With `TRUE`, the negative control outcome enters the outcome regression as a covariate, as a proxy for the unmeasured confounder. The NCO-based selector (printed as "With NCO") runs in both analyses, because it needs only the `NCO` argument. With biased external data, the selector includes the external data in `r round(100 * results_biased$proportionselected$b2v)`% of the folds without the negative control outcome and in `r round(100 * results_biased$proportionselected$ncobias)`% with it, and keeps the RCT alone in the other folds. The estimated ATE is `r round(results_biased$ATE$b2v, 3)` (95% CI `r round(results_biased$CI$b2v[1], 3)` to `r round(results_biased$CI$b2v[2], 3)`) without the negative control outcome and `r round(results_biased$ATE$ncobias, 3)` (`r round(results_biased$CI$ncobias[1], 3)` to `r round(results_biased$CI$ncobias[2], 3)`) with it. The trial sample is the same in both analyses, and both selectors admit the biased external data in fewer folds than the unbiased data.
 
 ### Interpreting ES-CV-TMLE output
 
 Four parts of the printed output carry the result:
 
-- **`ATE`**: Point estimates under the bias$^2$+variance selector (`b2v`, printed as "Without NCO") and the NCO-adjusted selector (`ncobias`, printed as "With NCO").
+- **`ATE`**: Point estimates under the bias$^2$+variance selector (`b2v`, printed as "Without NCO") and the NCO-based selector (`ncobias`, printed as "With NCO").
 - **`CI`**: 95% confidence intervals.
 - **`proportionselected`**: The fraction of cross-validation folds that included the external data, printed as "RWD included in X% of folds". A low fraction signals that the estimated bias usually outweighed the precision gained from pooling, so the external data are likely biased.
 - **`g`**: Propensity score values. Check for near-zero values, which indicate positivity violations.
@@ -189,17 +191,17 @@ Four parts of the printed output carry the result:
 
 ### Algorithm step by step
 
-1. **Estimate the pooled-ATE** $\tilde{\Psi}$ on the combined RCT + RWD data, using A-TMLE with its own highly adaptive lasso (HAL) working model (`pooled_working_model` in the code below).
-2. **Estimate the bias** $\Psi^{\#}$ using a flexible working model. A-TMLE uses HAL to learn the bias structure data-adaptively, without pre-specifying its functional form.
+1. **Estimate the pooled-ATE** $\tilde{\Psi}$ on the combined RCT + RWD data, using a highly adaptive lasso (HAL) working model that is fitted only for this step (`pooled_working_model` in the code below).
+2. **Estimate the bias** $\Psi^{\#}$ using a flexible working model. A-TMLE uses HAL to learn the bias structure data-adaptively, so its functional form does not have to be pre-specified.
 3. **Correct**: The final estimate is $\hat{\Psi} = \hat{\tilde{\Psi}} - \hat{\Psi}^{\#}$.
 
-The targeting step makes the final estimator solve the efficient influence function equation. This gives valid inference under regularity conditions, provided the working model that HAL and cross-validation select approximates the true bias well enough as the sample grows. With a fixed working model that is wrong, A-TMLE estimates a projection of the target, not the target itself [@vanderlaan2024atmle].
+Steps 1 and 2 each end with a targeting step, which makes the final estimator solve the efficient influence function equation. This gives valid inference under regularity conditions, provided the working model that HAL and cross-validation select approximates the true bias well enough as the sample grows. With a fixed working model that is wrong, A-TMLE estimates a projection of the target, not the target itself [@vanderlaan2024atmle].
 
-The working model is a highly adaptive lasso because of what that class of functions can represent. HAL can approximate any cadlag function (right-continuous with left limits) of bounded variation, a broad class that includes step functions and smooth curves, so it captures complex bias patterns such as interactions and nonlinearities without the analyst specifying them in advance. For HAL itself, see @benkeser2016hal.
+A-TMLE uses HAL for the working model because HAL can approximate any cadlag function (right-continuous with left limits) of bounded variation. This broad class includes step functions and smooth curves, so HAL captures complex bias patterns such as interactions and nonlinearities without the analyst specifying them in advance. For HAL itself, see @benkeser2016hal.
 
 ### Application: Simulated RCT + RWD
 
-The `atmle` package includes a sample dataset for demonstration. The code in this section is shown but not run when the book is built, so no output appears below. Run it after installing `atmle` to see the results. The two calls use the same dataset, covariates, and Super Learner libraries, and differ in whether the pooling-induced bias is corrected:
+The `atmle` package includes a sample dataset for demonstration. The code in this section is shown but not run when the book is built, so no output appears below. Run it after installing `atmle` to see the results. The code below fits a standard TMLE of the RCT-ATE with `nonparametric()` and then A-TMLE with `atmle()`. Both calls target the RCT-ATE and use the same dataset, covariates, and Super Learner library for the outcome regressions. `nonparametric()` fits the trial's treatment mechanism by logistic regression, the only `g_method` it accepts, and it uses no working model for the bias:
 
 ```{r}
 #| eval: false
@@ -271,12 +273,12 @@ Four groups of arguments control the fit:
 
 ### Comparing results
 
-The comparison to print is the pooled estimate, the corrected estimate, and the estimated bias that separates them.
+The code below prints the standard TMLE estimate of the RCT-ATE, then A-TMLE's pooled-ATE estimate, its estimated bias, and the corrected estimate, which is the pooled-ATE estimate minus the estimated bias.
 
 ```{r}
 #| eval: false
 # Compare standard TMLE vs A-TMLE
-cat("Standard TMLE (pooled, no bias correction):\n")
+cat("Standard TMLE of the RCT-ATE (no working model for the bias):\n")
 cat("  Estimate:", round(tmle_res$psi_pooled_W, 4), "\n")
 cat("  95% CI: [", round(tmle_res$lower_pooled_W, 4), ",",
     round(tmle_res$upper_pooled_W, 4), "]\n\n")
@@ -295,6 +297,6 @@ Five elements of the returned object carry the result:
 
 - **`est`**: The bias-corrected ATE estimate $\hat{\Psi} = \hat{\tilde{\Psi}} - \hat{\Psi}^{\#}$.
 - **`psi_tilde_est`**: The pooled-ATE before bias correction.
-- **`psi_pound_est`**: The estimated bias. If this is near zero, the data show little detectable bias, but a small estimate can also be an imprecise one, so check its CI (`psi_pound_lower`, `psi_pound_upper`). If it is large, A-TMLE corrected for substantial external data bias.
+- **`psi_pound_est`**: The estimated bias. If this is near zero, the data show little detectable bias, but a small estimate can also be an imprecise one, so check its CI (`psi_pound_lower`, `psi_pound_upper`). If it is large, A-TMLE subtracted a substantial pooling-induced bias from the pooled-ATE.
 - **`lower`, `upper`**: 95% confidence interval based on the efficient influence function.
 - **`eic`**: The efficient influence function values, useful for diagnostics.

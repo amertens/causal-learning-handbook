@@ -1,18 +1,18 @@
 # Longitudinal DGP for the adherence-forgiveness simulation (K = 3 blocks).
-# Causal structure each block t:  W0, A0 -> L_t -> PDC_t -> Y_t,
-# with feedback  PDC_{t-1} -> L_t -> PDC_t  (time-dependent confounding).
-# Parameters and equations follow functions/dgp.R at its defaults.
+# Causal structure:  W0 -> A0;  W0, L_{t-1}, PDC_{t-1} -> L_t;  A0, W0, L_{t-1} -> PDC_t;  A0, W0, L_t, PDC_t -> Y_t,
+# with feedback  PDC_{t-1} -> L_t -> PDC_{t+1}  (time-varying confounding).
+# Parameters and equations follow the source study's data-generating code at its defaults.
 simulate_adherence_data <- function(n = 2000, K = 3, seed = 123, kappaW = 1.0) {
   set.seed(seed)
 
-  # --- Parameters (study defaults) -------------------------------------------
+  # --- Parameters (source study defaults) ------------------------------------
   # Adherence (PDC) on the logit scale
   alpha0 <- 1.30    # intercept; plogis(1.30) is about 0.79
   alphaA <- -0.35   # Drug A shifts adherence slightly lower
   alphaW <- -0.20   # worse baseline severity -> lower adherence
   alphaL <- -0.30   # worse interim health -> lower next-block adherence
   sigma_u <- 0.30   # between-person adherence-trait SD
-  sigma_e <- 0.65   # within-person per-block noise SD (i.i.d.; study default rho = 0)
+  sigma_e <- 0.65   # within-person per-block noise SD (i.i.d.; source study default rho = 0)
 
   # Time-varying health confounder L_t
   beta0   <- 0.00

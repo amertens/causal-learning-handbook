@@ -37,10 +37,10 @@ knitr::opts_chunk$set(
 
 ## Diagnostic priorities
 
-When reviewing a TMLE analysis, your own or someone else's, here is a practical priority order:
+When you review a TMLE analysis, your own or someone else's, run these checks in this order:
 
 1. **Propensity score overlap.** Plot propensity scores by treatment group. If there is no overlap region, stop. The effect is not identifiable without extrapolation.
-2. **Extreme weights.** Compute the effective sample size within each treatment arm. If it is a small fraction of the arm's size, a few large weights dominate, often because of near-positivity violations. There is no universal cut-off, and @sec-ess gives rough guides.
+2. **Extreme weights.** Compute the effective sample size within each treatment arm. If it is a small fraction of the arm's size, a few large weights dominate, often because of practical positivity violations. There is no universal cut-off, and @sec-ess gives rough guides.
 3. **Covariate balance.** Check standardized mean differences after weighting. By a common convention, values above 0.1 call for a closer look.
 4. **Super Learner performance.** Look at cross-validated risk and learner weights. If only the intercept model gets weight, either your learners are not fitting the data or the covariates carry little signal for that model (for the propensity score, that can mean treatment barely depends on them).
 5. **Influence curve diagnostics.** Look for outliers in the efficient influence curve. A few observations with very large influence curve values can drive the entire estimate.
@@ -119,7 +119,7 @@ if (requireNamespace("tmle", quietly = TRUE)) {
 
 Choosing negative controls requires careful scientific reasoning. The NCO must be plausibly unaffected by $A$ yet share the confounding structure of the primary outcome. In pharmacoepidemiology, a common NCO is an outcome that occurs before treatment initiation in a new-user design. Another is an outcome in an organ system unrelated to the drug's mechanism of action but tied to the same health-seeking behaviors that drive treatment selection. The whole analysis rests on the assumption that $A$ does not affect $Y^{nc}$. If that assumption is wrong, a null finding on the NCO does not validate the primary analysis, and a non-null finding does not necessarily indicate confounding.
 
-Negative controls can also be embedded in a formal bias-correction framework. Proximal causal inference, developed by Tchetgen Tchetgen and colleagues [@miao2018proximal], treats negative control variables as proxies for the unmeasured confounder and uses them to estimate and remove the bias, not only to detect it (@sec-beyond-exchangeability). These methods need an extra assumption, that the negative control variables satisfy certain conditional independence relations with respect to the unmeasured confounder, but when it holds they correct the bias instead of only flagging it.
+Negative controls can also be embedded in a formal bias-correction framework. Proximal causal inference, developed by Tchetgen Tchetgen and colleagues [@miao2018proximal], treats negative control variables as proxies for the unmeasured confounder and uses them to estimate and remove the bias, not only to detect it (@sec-beyond-exchangeability). The correction holds only under an extra assumption: the negative control variables must satisfy certain conditional independence relations with respect to the unmeasured confounder.
 
 #### Structural versus random confounding
 
@@ -143,7 +143,7 @@ $$
 H(A_i, W_i) = \frac{I(A_i = 1)}{\hat{g}(1 \mid W_i)} - \frac{I(A_i = 0)}{1 - \hat{g}(1 \mid W_i)}
 $$
 
-When propensity scores approach the boundaries, the clever covariate grows without bound, and a handful of observations can dominate the TMLE targeting step. Examine the distribution of $|H(A_i, W_i)|$ and flag observations with unusually large magnitudes. There is no universal threshold. What counts as "large" depends on the sample size, the outcome scale, and the degree of practical positivity. A more informative approach than a single cutoff is to look at observations across several thresholds ($|H| > 10$, $> 20$, $> 50$) and ask whether they drive the targeting step or inflate the variance estimate. Large $|H|$ values mean the estimate leans heavily on a few observations with extreme propensity scores, a symptom of practical positivity violations rather than a modeling error as such.
+When propensity scores approach the boundaries, the clever covariate grows without bound, and a handful of observations can dominate the TMLE targeting step. Examine the distribution of $|H(A_i, W_i)|$ and flag observations with unusually large magnitudes. There is no universal threshold. What counts as "large" depends on the sample size, the outcome scale, and the degree of practical positivity. Instead of applying a single cutoff, count the observations above several thresholds ($|H| > 10$, $> 20$, $> 50$) and ask whether those observations drive the targeting step or inflate the variance estimate. Large $|H|$ values mean the estimate leans heavily on a few observations with extreme propensity scores, a symptom of practical positivity violations rather than a modeling error as such.
 
 The example below simulates data with two covariates, a binary treatment, and a binary outcome, estimates the propensity score by logistic regression, and summarizes the clever covariate.
 
@@ -247,15 +247,15 @@ Observation $i$ contributes to the total EIF variance in proportion to $\hat{D}(
 
 ## Estimator performance diagnostics {#sec-performance}
 
-Running several estimators on the same data is an informal but useful robustness diagnostic. The logic is plain: if TMLE, AIPW, IPTW, and g-computation all land in the same place, the result is less likely to be an artifact of a particular estimation strategy. If they diverge, the pattern of divergence points to what is driving the differences.
+Running several estimators on the same data is an informal but useful robustness diagnostic. If TMLE, AIPW, IPTW, and g-computation all give similar estimates, the result is less likely to be an artifact of a particular estimation strategy. If they diverge, the pattern of divergence points to what is driving the differences.
 
 When TMLE and AIPW agree but IPTW disagrees, the outcome model contributes meaningful information. TMLE and AIPW both use the outcome model (TMLE as its initial estimate, AIPW through the augmentation term), which partially compensates for inaccuracies in the propensity score model. IPTW relies entirely on the propensity score model and is therefore more sensitive to propensity score misspecification and positivity violations.
 
 When all the doubly robust estimators agree but differ from g-computation, the outcome model is probably misspecified and the propensity score model is providing a useful correction. G-computation relies entirely on the outcome model, while the doubly robust estimators correct for outcome model bias using the propensity score.
 
-Agreement among all of them is the strongest evidence available from a single dataset that the result is robust to the choice of estimation strategy. Agreement does not prove correctness, though: if every estimator is biased in the same direction (from unmeasured confounding, say), they will agree on a biased answer.
+When all four estimators agree, that is the strongest evidence available from a single dataset that the result is robust to the choice of estimation strategy. Agreement does not prove correctness, though: if every estimator is biased in the same direction (from unmeasured confounding, say), they will agree on a biased answer.
 
-Disagreement among all of them is the most worrying pattern. The data carry too little information to pin down the causal parameter, and small changes in the estimation approach produce large changes in the estimate. Investigate the source (positivity violations, outcome model instability, small sample size) and ask whether the intended estimand is credibly supported by the data.
+When all four estimators disagree, which is the most worrying pattern, the data carry too little information to pin down the causal parameter, and small changes in the estimation strategy produce large changes in the estimate. Investigate the source (positivity violations, outcome model instability, small sample size) and ask whether the intended estimand is credibly supported by the data.
 
 The other estimator performance diagnostics check whether you can trust the standard error and the confidence interval at your sample size. @sec-performance-detail gives them (Monte Carlo simulation, the bootstrap, the distribution of the influence curve, small-sample corrections, and the conditions under which the normal approximation fails), together with code for the comparison of estimators.
 
@@ -298,7 +298,7 @@ Propensity scores near 0 or 1 indicate a practical positivity violation: certain
 <details>
 <summary><strong>Q2. A negative control outcome analysis shows a non-null treatment effect on an outcome the treatment should not affect. What does this suggest about your primary analysis?</strong></summary>
 
-It suggests that unmeasured confounding (or another source of systematic bias) is present. When the same analytic pipeline, with the same adjustment set and the same estimation method, detects a non-null effect on the negative control outcome, the most likely explanation is residual confounding that also biases the primary treatment-outcome estimate. This does not prove the primary result is wrong, but it undermines the exchangeability assumption and motivates more aggressive sensitivity analyses (E-values, quantitative bias analysis; @sec-sensitivity-analysis) and a search for additional confounders to include in the adjustment set.
+It suggests that unmeasured confounding (or another source of systematic bias) is present. When the pipeline used for the primary analysis, with its adjustment set and estimation method unchanged, detects a non-null effect on the negative control outcome, the most likely explanation is unmeasured confounding that also biases the estimate for the primary outcome. This does not prove the primary result is wrong, but it undermines the exchangeability assumption and motivates more aggressive sensitivity analyses (E-values, quantitative bias analysis; @sec-sensitivity-analysis) and a search for additional confounders to include in the adjustment set.
 
 </details>
 
@@ -313,15 +313,15 @@ A model diagnostic assesses the quality of the fitted nuisance functions ($\bar{
 
 ## What comes next
 
-A diagnostic that fails leaves a question: how much does it matter? @sec-sensitivity-analysis answers it, with E-values, quantitative bias analysis, and the decision of when to change the estimand instead of defending the estimate. @sec-missing-data adds the diagnostics for the missing and mismeasured data that the checks here keep turning up. @sec-clean-room then moves the whole sequence to before the analysis rather than after it, by locking the plan while the outcome is still masked.
+When a diagnostic fails, you need to know how much the failure matters for the estimate. E-values and quantitative bias analysis address this in @sec-sensitivity-analysis, which also covers when to change the estimand instead of defending the estimate. The checks in this chapter repeatedly reveal missing and mismeasured data, and @sec-missing-data adds diagnostics for both.
 
 ## Sources and further reading
 
 - @vanderweele2017evalue introduces the E-value.
 - @lipsitch2010negcontrol on negative controls for detecting confounding and bias.
 - @petersen2012positivity on diagnosing and responding to violations of positivity.
-- Gruber S, van der Laan MJ (2010). An application of collaborative targeted maximum likelihood estimation in causal inference and genomics. *International Journal of Biostatistics* 6(1):Article 18.
+- @gruber2010 on an application of collaborative TMLE in causal inference and genomics.
 - @hernan2025whatif, chapters 11 and 12. [Free online](https://www.hsph.harvard.edu/miguel-hernan/causal-inference-book/)
-- Tchetgen Tchetgen E (2014). The control outcome calibration approach for causal inference with unobserved confounding. *American Journal of Epidemiology* 179(5):633-640.
+- @tchetgentchetgen2013 on the control outcome calibration approach for causal inference with unobserved confounding.
 - @petersen2014causal on how causal modeling and statistical estimation fit together (the Causal Roadmap).
 - `EValue` R package: [CRAN](https://cran.r-project.org/package=EValue)
