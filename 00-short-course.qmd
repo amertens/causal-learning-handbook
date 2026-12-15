@@ -18,14 +18,14 @@ knitr::opts_chunk$set(
 
 :::{.callout-note}
 ## Workshop at a glance
-The workshop runs about 4 hours: four modules of 50 to 60 minutes each, plus short breaks and time to work the exercises.
+The workshop runs about 4 hours: four modules of 50 to 60 minutes each, plus short breaks and time to work the exercises. Four hours is enough to run every chunk and see how the pieces fit together. It is not enough to master them, and each module points to the chapters that go deeper.
 
 It is written for participants who have seen regression but are new to causal inference and targeted learning.
 
 By the end you will be able to state a causal question as a target trial and walk the seven-step Causal Roadmap. On the HAART cohort you will estimate a point-treatment effect (the effect of a treatment given at a single time point) four ways: with g-computation, with inverse probability of treatment weighting (IPTW), with targeted maximum likelihood estimation (TMLE) coded by hand, and with TMLE from software. You will then read the result in clinical terms. You will be able to explain why time-varying confounding breaks standard regression and what longitudinal g-methods (g-computation, IPTW of marginal structural models, and g-estimation) do about it. You will also use `lmtp` to set up a realistic intervention that shifts the adherence distribution, and run the basic positivity diagnostic that every analysis needs.
 :::
 
-This appendix is a self-contained workshop. It is a condensed tour of the full handbook, run on one case study, the simulated HIV cohort of @sec-running-case-study. Module 2 estimates one effect in that cohort four ways. Modules 3 and 4 add two small simulations in the same HIV setting, each with two visits, so that the longitudinal code stays short. Each module gives you the reason a method exists, runnable code, an interpretation of the resulting number in mortality terms, and an exercise with a worked solution. Cross-references point to the handbook chapters that develop each topic in more depth.
+This chapter is a self-contained workshop. It is a condensed tour of the full handbook, run on one case study, the simulated HIV cohort of @sec-running-case-study. Module 2 estimates one effect in that cohort four ways. Modules 3 and 4 add two small simulations in the same HIV setting, each with two visits, so that the longitudinal code stays short. Each module gives you the reason a method exists, runnable code, an interpretation of the resulting number in mortality terms, and an exercise with a worked solution. Cross-references point to the handbook chapters that develop each topic in more depth.
 
 ## Prerequisites and setup
 
@@ -53,7 +53,7 @@ cat("Patients:", n,
     "| % died within five years:", round(100 * mean(haart_baseline$died), 1), "\n")
 ```
 
-The printed line gives the two proportions the later estimates are built from: the share of patients who started HAART at seroconversion and the share who died within five years. `haart_baseline` has one row for each of `r format(n, big.mark = ",")` simulated people living with HIV, followed from seroconversion for five years. Each patient either started HAART at seroconversion and stayed on it, or never started it, and nobody is lost to follow-up. @sec-running-case-study describes how the cohort is simulated.
+The printed line gives the two proportions the later estimates are built from: the share of patients who started HAART at seroconversion and the share who died within five years. `haart_baseline` has one row for each of `r format(n, big.mark = ",")` simulated people living with HIV, followed from seroconversion for five years. Seroconversion is the point at which HIV antibodies first become detectable, and it is the start of follow-up here. Each patient either started HAART at seroconversion and stayed on it, or never started it, and nobody is lost to follow-up. Among the baseline covariates is each patient's CD4 count at seroconversion. CD4 count is the number of CD4 T cells per microliter of blood. It measures how far HIV has weakened the immune system, and a lower count means a sicker patient. @sec-running-case-study describes how the cohort is simulated.
 
 :::{.callout-note}
 ## Notation and glossary
@@ -68,7 +68,7 @@ The workshop and the rest of the handbook share these symbols.
 | $Y(a)$ | Potential outcome: the outcome a patient would have had under treatment level $a$; written $Y(1)$ and $Y(0)$ for the two levels of a binary treatment |
 | $g(W) = P(A=1 \mid W)$ | Propensity score, the probability of treatment given covariates (some texts write it $e(W)$) |
 | $Q(A, W) = E[Y \mid A, W]$ | Outcome regression |
-| Clever covariate | The propensity-derived term TMLE uses to update the outcome model |
+| Clever covariate | A number for each patient, built from the propensity score, that TMLE uses to adjust the outcome model's predictions |
 | Efficient influence curve (influence function) | The per-patient contribution to an estimate; its spread sets the standard error |
 | ATE (risk difference) | Average treatment effect $E[Y(1) - Y(0)]$; on the probability scale this is the risk difference $E[Y(1)] - E[Y(0)]$ |
 :::
@@ -78,7 +78,7 @@ The workshop and the rest of the handbook share these symbols.
 | Module | Time | Topic | Objectives |
 |---|---|---|---|
 | 1 | ~50 min | Causal Roadmap and identification | State a causal question as a target trial; name the seven steps; explain consistency, exchangeability, positivity, and no interference in HAART terms; read the g-computation formula |
-| 2 | ~60 min | Point-treatment estimation | Estimate the HAART effect with g-computation, IPTW, and TMLE (by hand and with software); read the standard error; replace the parametric nuisance models with Super Learner |
+| 2 | ~60 min | Point-treatment estimation | Estimate the HAART effect with g-computation, IPTW, and TMLE (by hand and with software); read the standard error; replace the parametric outcome and treatment models with Super Learner |
 | 3 | ~60 min | Longitudinal causal inference | Explain treatment-confounder feedback with a DAG; run backwards g-computation; understand how longitudinal TMLE stays doubly robust |
 | 4 | ~50 min | Realistic interventions and diagnostics | Set up an `lmtp` modified treatment policy; run the positivity diagnostic; know what sensitivity analysis adds |
 :::
@@ -99,7 +99,7 @@ The quickest way to start an analysis is to load the data and fit a model. The d
 6. **Assess sensitivity** to violations of the causal assumptions
 7. **Interpret** in the context of the original question
 
-The estimand (Step 3) determines which statistical quantity to target, and the estimation method (Step 5) is chosen to match that target. @sec-roadmap develops each step in full.
+The estimand (Step 3) determines which statistical quantity to target, and the estimation method (Step 5) is chosen to match that target. Steps 1 to 4 are settled from subject-matter knowledge before the outcome data are analyzed, and Steps 5 to 7 use the data. The published versions of the roadmap name and order the steps somewhat differently [@petersen2014causal; @dang2023causal], and the handbook uses these seven throughout. @sec-roadmap develops each step in full.
 
 For the HAART question, the target trial (Step 1) compares two strategies among people living with HIV, starting HAART at seroconversion and never starting it, with death within five years as the outcome and the risk difference as the contrast. The causal model (Step 2) is the point-treatment DAG (@fig-sc-dag), in which baseline age, sex, and CD4 confound the HAART-to-death relationship.
 
@@ -131,14 +131,23 @@ That figure records the assumption the rest of Module 1 and all of Module 2 rely
 
 ### Identification: four assumptions
 
-Identification (Step 4) is the argument that, under stated assumptions, the unobservable causal effect equals a quantity we can compute from data. In the notation from the box above, $A$ is the treatment (starting HAART at seroconversion), $W$ is the set of measured baseline covariates (age, sex, and CD4 at seroconversion), and $Y$ is the outcome (death within five years). Four assumptions are required.
+The causal estimand is defined with outcomes that cannot all be observed: each patient's outcome with HAART and the same patient's outcome without it. The statistical estimand is a quantity defined on the data we do have. Identification (Step 4) is the argument that, under stated assumptions, the two are equal, so the unobservable causal effect can be computed from data. In the notation from the box above, $A$ is the treatment (starting HAART at seroconversion), $W$ is the set of measured baseline covariates (age, sex, and CD4 at seroconversion), and $Y$ is the outcome (death within five years). Four assumptions are required.
 
-- **Consistency.** The observed outcome $Y$ equals the potential outcome $Y(a)$ under the treatment $A = a$ actually received. This requires treatment to be **well-defined**. "Start HAART at seroconversion and stay on it" is reasonably well-defined. A vague exposure such as "good adherence" is not, because it would come in many versions with different effects.
-- **Exchangeability.** Conditional on the measured covariates $W$, treatment $A$ is independent of the potential outcomes, meaning there are no unmeasured confounders. In HAART terms, this is the claim that *after adjusting for age, sex, and baseline CD4, who started HAART is as good as random*. It is the most difficult assumption to defend, because physicians initiate therapy in response to clinical signals, and any such signal not in $W$ (frailty, viral load, physician judgment) violates it.
-- **Positivity.** Every covariate stratum has a nonzero probability of each treatment: $0 < P(A = a \mid W) < 1$. If the sickest patients (very low CD4) are almost always treated, they have no comparable untreated counterparts, and the effect is not supported by data in that stratum.
+- **Consistency.** The treatment is defined precisely enough that "what would have happened to this patient with HAART" has one answer. Formally, the observed outcome $Y$ equals the potential outcome $Y(a)$ under the treatment $A = a$ actually received. This requires treatment to be **well-defined**. "Start HAART at seroconversion and stay on it" is reasonably well-defined. A vague exposure such as "good adherence" is not, because it would come in many versions with different effects. This is the same discipline as a precise exposure definition in any epidemiologic study.
+- **Exchangeability.** Among patients with the same measured covariates, those who started HAART and those who did not would have had the same risk of death under the same treatment. Formally, conditional on the measured covariates $W$, treatment $A$ is independent of the potential outcomes, meaning there are no unmeasured confounders. In HAART terms, this is the claim that *after adjusting for age, sex, and baseline CD4, who started HAART is as good as random*. It is the most difficult assumption to defend, because physicians initiate therapy in response to clinical signals, and any such signal not in $W$ (frailty, viral load, physician judgment) violates it. No observational study meets this assumption exactly. Every estimate in this workshop is causal only to the extent that it holds, and the sensitivity analyses described at the end of Module 4 ask how much unmeasured confounding it would take to change the conclusion.
+- **Positivity.** Every kind of patient had some chance of each treatment. Formally, every covariate stratum has a nonzero probability of each treatment: $0 < P(A = a \mid W) < 1$. If the sickest patients (very low CD4) are almost always treated, they have no comparable untreated counterparts, and the effect is not supported by data in that stratum.
 - **No interference.** One patient's treatment does not change another patient's outcome. In HAART terms, starting one patient on HAART leaves every other patient's risk of death unchanged. The whole handbook assumes it (@sec-roadmap).
 
-Of the four, only positivity can be checked in the data, as Module 4 shows. Consistency, exchangeability, and no interference cannot be tested from the data alone, so they have to be argued from subject-matter knowledge.
+Of the four, only positivity can be checked in the data, and only in part, as Module 4 shows. Consistency, exchangeability, and no interference cannot be tested from the data alone, so they have to be argued from subject-matter knowledge (@tbl-sc-assumptions).
+
+| Assumption | Can the data check it? | What supports it |
+|---|---|---|
+| Consistency | No | A precise treatment definition, written in the target trial protocol |
+| Exchangeability | No | Knowledge of why patients were treated, recorded in the DAG, and sensitivity analysis for what was not measured |
+| Positivity | In part | The distribution of the estimated propensity scores (Module 4) |
+| No interference | No | Knowledge of the setting |
+
+: What supports each of the four identification assumptions, and whether the data can check it. {#tbl-sc-assumptions}
 
 When all four hold, the ATE is identified by the **g-computation formula** [@robins1986gformula]:
 
@@ -146,7 +155,9 @@ $$
 E[Y(1)] - E[Y(0)] = E_W\!\left[E[Y \mid A=1, W] - E[Y \mid A=0, W]\right]
 $$
 
-Read this as a two-step recipe. The inner expectation $E[Y \mid A=a, W] = Q(a, W)$ is the **modeling step**: fit a model for the outcome within levels of treatment and covariates. The outer expectation $E_W$ is the **averaging (standardization) step**. Use that model to predict each person's outcome twice, once as if everyone were treated ($A=1$) and once as if no one were ($A=0$), then take the difference of the two averages. If the assumptions hold, that difference is the ATE. Module 2 implements this recipe.
+The left side is what we want and cannot observe: the risk of death if everyone started HAART minus the risk if no one did. The right side uses only quantities the data contain. Read it from the inside out. The inner part compares treated and untreated patients who have the same age, sex, and CD4, so each comparison is like with like. The outer part averages those comparisons over all patients in the cohort.
+
+In practice the formula is a two-step recipe. The inner expectation $E[Y \mid A=a, W] = Q(a, W)$ is the **modeling step**: fit a model for the outcome within levels of treatment and covariates. The outer expectation $E_W$ is the **averaging (standardization) step**. Use that model to predict each person's outcome twice, once as if everyone were treated ($A=1$) and once as if no one were ($A=0$), then take the difference of the two averages. If the assumptions hold, that difference is the ATE. Module 2 implements this recipe.
 
 :::{.callout-note}
 ## Exercise 1.1: map the variables and stress-test an assumption
@@ -172,7 +183,7 @@ glimpse(haart_baseline)
 
 ## Module 2 (~60 min): Point-treatment estimation on the HAART cohort
 
-The estimand is the same in all four estimates that follow: the difference in the five-year risk of death between everyone starting HAART at seroconversion and no one starting it, among the patients in `haart_baseline`. What changes from one estimate to the next is only the estimator and the models it relies on. Estimators vulnerable to different kinds of model error disagree when one of those models is badly wrong, so estimates that agree are less likely to be an artifact of a single modeling choice.
+The estimand is the same in all four estimates that follow: the difference in the five-year risk of death between everyone starting HAART at seroconversion and no one starting it, among the patients in `haart_baseline`. What changes from one estimate to the next is only the estimator and the models it relies on. Estimators vulnerable to different kinds of model error disagree when one of those models is badly wrong, so estimates that agree are less likely to be an artifact of a single modeling choice. Agreement among the four says nothing about unmeasured confounding, because all four rest on the identification assumptions of Module 1.
 
 ### G-computation in three steps
 
@@ -197,7 +208,7 @@ The estimate is a marginal risk difference. A value of about `r round(gcomp_ate,
 
 ### IPTW: the treatment-model counterpart
 
-IPTW estimates the same risk difference without modeling the outcome at all. It models *who got treated* and reweights the sample so that, in the weighted pseudo-population, treatment is independent of $W$ [@robins2000msm]. The weights come from the propensity score $g(W) = P(A = 1 \mid W)$, each patient's probability of being treated given their covariates. Because IPTW relies on the treatment model while g-computation relies on the outcome model, the two fail under different conditions, and that is what makes combining them worthwhile. The code below fits the treatment model, takes each patient's propensity score from it, and forms the weighted estimate.
+Inverse probability of treatment weighting (IPTW) estimates the same risk difference without modeling the outcome at all. It models *who got treated* and reweights the sample so that, in the weighted pseudo-population, treatment is independent of $W$ [@robins2000msm]. The weights come from the propensity score $g(W) = P(A = 1 \mid W)$, each patient's probability of being treated given their covariates. IPTW needs the same four identification assumptions as g-computation, including no unmeasured confounding. What changes is the model that has to be right: the model for who gets treated, in place of the model for who dies. Because IPTW relies on the treatment model while g-computation relies on the outcome model, the two fail under different conditions, and that is what makes combining them worthwhile. The code below fits the treatment model, takes each patient's propensity score from it, and forms the weighted estimate.
 
 ```{r}
 #| label: m2-iptw
@@ -236,9 +247,11 @@ In @fig-sc-overlap the two densities peak at different scores but cover the same
 
 ### TMLE by hand
 
-TMLE uses both the outcome model and the treatment model, which makes it **doubly robust** [@vanderLaan2006tmle]: if either one of the two models is correct, it stays consistent, which here has its statistical meaning of converging to the true value as the sample grows. It starts from the g-computation outcome model and adds a single targeting step.
+G-computation trusts the outcome model. IPTW trusts the treatment model. Targeted maximum likelihood estimation (TMLE) uses both, which makes it **doubly robust** [@vanderLaan2006tmle]. Its estimate converges to the true effect as the sample grows if at least one of the two models is correctly specified, meaning its form can represent the true relationship. They do not both have to be. Statisticians call an estimate with this property consistent, which is a different use of the word from the consistency assumption of Module 1.
 
-TMLE builds a **clever covariate** from the propensity score, and in the targeting step it uses that covariate to update the initial outcome predictions. The update is largest for the patients whose treatment was least expected given their covariates: a treated patient with a small $g(W)$, or an untreated patient with a small $1 - g(W)$. Those are the patients whose predictions the outcome model is most likely to have wrong, because few similar patients received the same treatment. The propensity score enters the estimate *only* through this update. The code below starts from the outcome model already fitted. Steps 1 to 3 prepare the inputs (initial predictions, bounded propensity scores, and the clever covariate), and step 4 is the targeting step.
+An outcome regression is fitted to predict death as well as possible across all patients. Nothing in that fit singles out the comparison we care about, treated against untreated. TMLE starts from the g-computation outcome model and adds a single **targeting step**: a small second fit that adjusts the predictions to remove the remaining error in that one comparison.
+
+From the propensity score, TMLE computes one number for each patient, the **clever covariate**: $1/g(W)$ for a treated patient and $-1/(1 - g(W))$ for an untreated one. These are the IPTW weights from the previous section with a sign attached. TMLE then asks whether the outcome model's errors, observed death minus predicted risk, line up with that number. If they do not, the outcome model already agrees with the weighting and nothing changes. If they do, TMLE shifts each patient's predicted risk, on the logit scale, by an amount proportional to their clever covariate, until the errors no longer line up with it. That shift is the update. Patients whose treatment was least expected given their covariates (a treated patient with a small $g(W)$, or an untreated patient with a small $1 - g(W)$) have the largest clever covariate, so their predictions move the most. They are also the patients whose predictions the outcome model is most likely to have wrong, because few similar patients received the same treatment. The propensity score enters the estimate *only* through this update. The code below starts from the outcome model already fitted. Steps 1 to 3 prepare the inputs (initial predictions, bounded propensity scores, and the clever covariate), and step 4 is the targeting step.
 
 ```{r}
 #| label: m2-tmle-byhand
@@ -268,7 +281,7 @@ tmle_ate <- mean(Q1_star) - mean(Q0_star)
 cat("TMLE ATE (by hand):", round(tmle_ate, 4), "\n")
 ```
 
-The targeting step fits one coefficient on the clever covariate. This coefficient is the fluctuation parameter $\hat{\epsilon}$ (here `r round(epsilon, 3)`), and it measures how much the treatment model had to correct the outcome model. A value near zero means the initial outcome model was already well-calibrated for the ATE.
+The targeting step fits one coefficient on the clever covariate. This coefficient is the fluctuation parameter $\hat{\epsilon}$ (here `r round(epsilon, 3)`), and it measures how much the treatment model (the propensity model from the IPTW section) had to correct the outcome model (the regression from the g-computation section). A value near zero means the initial outcome model was already well-calibrated for the ATE.
 
 #### Inference from the efficient influence curve
 
@@ -315,7 +328,7 @@ cat("Package TMLE ATE: ", round(fit$estimates$ATE$psi, 4),
     round(fit$estimates$ATE$CI[2], 4), ")\n")
 ```
 
-The two estimates match closely, so the by-hand steps reproduce what the package does. The small differences arise because the package fits its outcome and treatment models with a Super Learner library (introduced in the next section), where we fit a single logistic regression for each.
+The two estimates match closely, so the by-hand steps reproduce what the package does. The small differences arise because the package does not fit a single logistic regression for each model, as we did. It fits each with a Super Learner library, here a cross-validated weighted combination of a logistic regression (`SL.glm`) and the overall mean (`SL.mean`). The next section introduces Super Learner.
 
 ### Super Learner: flexible outcome and treatment models
 
@@ -392,7 +405,7 @@ To estimate the effect of treatment at the **second** visit, we *must* condition
 
 ### Longitudinal g-computation by hand
 
-Longitudinal g-computation resolves this by fitting a sequence of regressions from the last visit to the first, with a different conditioning set at each visit, which is why it is also called **backwards sequential regression** or backwards g-computation. At the second visit it conditions on CD4, which deconfounds the second treatment decision. At the first visit it does *not* condition on the CD4 measured after the first treatment, so the part of that treatment's effect that runs through CD4 (CD4 as a mediator) stays in the estimate.
+Longitudinal g-computation resolves this by fitting a sequence of regressions from the last visit to the first, with a different conditioning set at each visit, which is why it is also called **backwards sequential regression** or backwards g-computation. The name has nothing to do with backward stepwise selection. No variables are dropped, and "backwards" refers to time. The procedure starts at the last visit and predicts each patient's risk of death had they been treated then. It then steps back one visit and treats that predicted risk as the outcome. At the second visit it conditions on CD4, which deconfounds the second treatment decision. At the first visit it does *not* condition on the CD4 measured after the first treatment, so the part of that treatment's effect that runs through CD4 (CD4 as a mediator) stays in the estimate.
 
 We can check whether that procedure recovers the right answer only where we know the truth. The example below uses a small simulation that follows the HIV setting of the running cohort with two visits: `A1` and `A2` are HAART at the two visits, `L2` is the time-varying CD4-like confounder that HAART moves and that in turn drives the next treatment, and `Y` is death. Because every coefficient is set by hand, the true risk of death if everyone were treated at both visits (the "always treat" regime) can be computed directly and the estimates compared against it.
 
