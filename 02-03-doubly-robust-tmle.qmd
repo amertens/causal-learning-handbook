@@ -22,7 +22,7 @@ G-computation depends on correctly modeling the *outcome*, and inverse probabili
 
 ## Why doubly robust estimators?
 
-A doubly robust estimator stays consistent if **either** the treatment model or the outcome model is correctly specified [@vanderLaan2011targeted; @bang2005doubly]. (Consistent, here and throughout the chapter, is the statistical sense of the word: the estimate converges to the true effect as the sample grows. It is unrelated to the consistency assumption of @sec-roadmap.) Because a doubly robust estimator uses both models, you have two chances to get the answer right, and the estimator often does better than g-computation or IPTW used alone [@schuler2017tmle; @smith2023systematic]. The goal is unchanged from previous chapters: estimate $E[Y(1)] - E[Y(0)]$, the population-level risk difference.
+A doubly robust estimator stays consistent if **either** the treatment model or the outcome model is correctly specified [@vanderLaan2011targeted; @bang2005doubly]. (Consistent, here and throughout the chapter, is the statistical sense of the word: the estimate converges to the true effect as the sample grows. It is unrelated to the consistency assumption of @sec-roadmap.) Because a doubly robust estimator uses both models, you have two chances to get the answer right, and the estimator often does better than g-computation or IPTW used alone [@schuler2017tmle; @smith2023systematic]. Both chances concern the models only. Double robustness does not protect against unmeasured confounding, because AIPW and TMLE rest on the same identification assumptions as g-computation and IPTW (@sec-roadmap). The goal is unchanged from previous chapters: estimate $E[Y(1)] - E[Y(0)]$, the population-level risk difference.
 
 The reason to want more than g-computation is clearest when Super Learner (@sec-superlearner) fits the outcome model. A flexible learner is tuned to predict each patient's outcome well, and it gets there by accepting some bias in each prediction in exchange for less variance. Averaging the predictions into an effect estimate keeps part of that bias. The bias shrinks as the sample grows, but more slowly than the standard error does, so in a large sample the estimate can sit further from the truth than its own uncertainty, and an interval centered on it misses. TMLE adds one small update to the outcome model, computed from the propensity score, that removes the part of the bias that matters for the ATE. What remains depends on the product of the errors in the outcome model and the propensity score, which is small when both are estimated reasonably well. That is the source of TMLE's double robustness and of a standard error that the influence function supplies.
 
@@ -118,7 +118,7 @@ For computing the counterfactual means, we also need the treatment-specific comp
 - $H_1(W) = \frac{1}{g(W)}$ (for the treated potential outcome)
 - $H_0(W) = \frac{-1}{1 - g(W)}$ (for the control potential outcome)
 
-The clever covariate is large when the treatment a patient received was unlikely given their covariates, meaning a small $g(W)$ for a treated patient or a small $1 - g(W)$ for an untreated one. Those are the patients where the outcome model is most likely to be wrong, since few similar patients received the same treatment, and the fluctuation changes their predictions the most. By sending the largest changes to those patients, the clever covariate directs the fluctuation at bias in the ATE, the estimand we care about.
+Read at each patient's observed treatment, the clever covariate is the IPTW weight of @sec-iptw with a sign attached: $1/g(W)$ for a treated patient and $-1/(1 - g(W))$ for an untreated one. It is large when the treatment a patient received was unlikely given their covariates, meaning a small $g(W)$ for a treated patient or a small $1 - g(W)$ for an untreated one. Those are the patients where the outcome model is most likely to be wrong, since few similar patients received the same treatment, and the fluctuation changes their predictions the most. By sending the largest changes to those patients, the clever covariate directs the fluctuation at bias in the ATE, the estimand we care about.
 :::
 
 Step 3 computes the clever covariate at each patient's observed treatment.
@@ -129,7 +129,7 @@ Step 3 computes the clever covariate at each patient's observed treatment.
 H <- with(dat, haart/ps - (1-haart)/(1-ps))
 ```
 
-Step 4 fits the fluctuation model, which estimates how far the initial predictions must move. This is the "targeting" step. We use the propensity score, through the clever covariate, to *update Q* until the substitution estimator solves the EIF equation.
+Step 4 fits the fluctuation model, which estimates how far the initial predictions must move. This is the "targeting" step. We use the propensity score, through the clever covariate, to *update Q* until the substitution estimator solves the EIF equation. To update $Q$ is to replace each patient's initial predicted risk with a slightly shifted one. The fluctuation model asks whether the errors of the outcome model, observed outcome minus predicted risk, line up with the clever covariate. If they do not, the coefficient it estimates is near zero and the predictions stay as they are. If they do, each prediction moves on the logit scale by that coefficient times the patient's clever covariate, and after the move the errors no longer line up with it.
 
 This step estimates one number, $\epsilon$. We fit a logistic regression of $Y$ on $H$ with the initial logit-predictions as an offset:
 
@@ -411,7 +411,7 @@ ggplot(long, aes(Estimator, value)) +
   theme_minimal()
 ```
 
-Read the left panel of @fig-dr-coverage first. G-computation overstates the risk difference by `r round(100 * performance$Bias[1] / truth)`% of its true value, because a misspecified outcome model is the only thing it has. IPTW, using the correct treatment model, is close to unbiased. AIPW and TMLE use both and land closest.
+Read the left panel of @fig-dr-coverage first. G-computation overstates the risk difference by `r round(100 * performance$Bias[1] / truth)`% of its true value, because a misspecified outcome model is the only thing it has. IPTW, using the correctly specified treatment model, is close to unbiased. AIPW and TMLE use both and land closest.
 
 The right panel is the part that matters for a reported result. G-computation is missing from it because the plug-in comes with no standard error (@sec-gcomputation). Its larger problem is bias, which is `r round(performance$Bias[1] / performance[["SD of estimates"]][1], 1)` times the standard deviation of its estimates across replications, so even an interval of the correct width, centered on its estimate, would almost never contain the truth. IPTW over-covers because its standard error treats the estimated propensity score as known, which makes the interval too wide. AIPW and TMLE cover in `r round(100 * performance$Coverage[3])`% and `r round(100 * performance$Coverage[4])`% of replications. Both point estimates are doubly robust, so neither interval is centered on a biased estimate. With the outcome model wrong, theory does not guarantee the width of an EIF-based interval (@sec-cross-fitting), so read these two coverage rates as results for this simulation only.
 
@@ -431,7 +431,7 @@ $$
 
 ATE = $\hat{\mu}_1 - \hat{\mu}_0$
 
-The first term, $Q(a, W_i)$, is the outcome-model prediction, which is the g-computation ingredient. The second term is the residual $Y_i - Q(a, W_i)$, weighted by the inverse probability of the treatment received, and it corrects any bias in the outcome model. If $Q$ is correct, the residuals average to zero and the correction vanishes, so we recover g-computation. If $Q$ is wrong but $g$ is correct, the weighted residual fixes the bias, so the estimator behaves like IPTW.
+The first term, $Q(a, W_i)$, is the outcome-model prediction, which is the g-computation ingredient. The second term is the residual $Y_i - Q(a, W_i)$, weighted by the inverse probability of the treatment received, and it corrects any bias in the outcome model. If $Q$ is correctly specified, the residuals average to zero and the correction vanishes, so we recover g-computation. If $Q$ is wrong but $g$ is correctly specified, the weighted residual fixes the bias, so the estimator behaves like IPTW.
 
 Both estimators solve the same EIF estimating equation, here on the same data and with the same nuisance fits, so their point estimates and standard errors should agree to within roughly the third decimal.
 
